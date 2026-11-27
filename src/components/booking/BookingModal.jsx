@@ -156,14 +156,14 @@ export default function BookingModal({
             if (!p.service_ids.includes(selected.service.id)) return false;
           }
           const apptBusy = appointmentConflict({ professionalId: p.id, dateTime: isoBrasilia, durationMin: dur, appointments: apptsWithDuration });
-          const blockBusy = blockedConflict({ professionalId: p.id, dateTime: isoBrasilia, durationMin: dur, blocks: safeBlocks });
+          const blockBusy = blockedConflict({ professionalId: p.id, dateTime: isoBrasilia, durationMin: dur, blocks: safeBlocks, unitId: unitId || null });
           return !apptBusy && !blockBusy;
         });
       }
 
       // Profissional específico
       if (appointmentConflict({ professionalId: proId, dateTime: isoBrasilia, durationMin: dur, appointments: apptsWithDuration })) return false;
-      if (blockedConflict({ professionalId: proId, dateTime: isoBrasilia, durationMin: dur, blocks: safeBlocks })) return false;
+      if (blockedConflict({ professionalId: proId, dateTime: isoBrasilia, durationMin: dur, blocks: safeBlocks, unitId: unitId || null })) return false;
       return true;
     });
 
@@ -204,7 +204,7 @@ export default function BookingModal({
           if (!p.service_ids.includes(selected.service.id)) return false;
         }
         const apptBusy = appointmentConflict({ professionalId: p.id, dateTime: isoBrasilia, durationMin: dur, appointments: apptsWithDuration });
-        const blockBusy = blockedConflict({ professionalId: p.id, dateTime: isoBrasilia, durationMin: dur, blocks: safeBlocks });
+        const blockBusy = blockedConflict({ professionalId: p.id, dateTime: isoBrasilia, durationMin: dur, blocks: safeBlocks, unitId: unitId || null });
         return !apptBusy && !blockBusy;
       }) || activePros.find(p => !p.service_ids?.length || p.service_ids.includes(selected.service?.id)) || activePros[0];
 
@@ -280,7 +280,7 @@ export default function BookingModal({
             }
           : {}),
       });
-      if (!res?.data?.success) throw new Error(res?.data?.error || 'Falha ao criar agendamento');
+      if (!res?.data?.success) throw new Error(res?.data?.message || res?.data?.error || 'Falha ao criar agendamento');
       if (activeSubscription && customerToken && res.data.appointment_id && paymentMethod === 'subscription') {
         const consumeRes = await base44.functions.invoke('consumeSubscriptionUse', {
           action: 'consume',
@@ -365,6 +365,7 @@ export default function BookingModal({
           dateTime: isoBrasilia,
           durationMin: dur,
           blocks: safeBlocks,
+          unitId: unitId || null,
         });
         return !apptBusy && !blockBusy;
       });
@@ -393,6 +394,7 @@ export default function BookingModal({
       dateTime: isoBrasilia,
       durationMin: dur,
       blocks: safeBlocks,
+      unitId: unitId || null,
     });
 
     if (apptBusy || blockBusy) {

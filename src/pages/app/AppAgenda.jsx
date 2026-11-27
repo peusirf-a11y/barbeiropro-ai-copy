@@ -5,7 +5,7 @@ import { useCompany } from '@/hooks/useCompany';
 import { useFeatures } from '@/hooks/useFeatures';
 import { useTeamRole } from '@/lib/useTeamRole';
 import { useState, useEffect, useRef } from 'react';
-import { ChevronLeft, ChevronRight, Plus, Calendar, LayoutGrid, Table as TableIcon } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Plus, LayoutGrid, Table as TableIcon } from 'lucide-react';
 import { format, addDays, startOfWeek, isSameDay } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { appointmentConflict, blockedConflict } from '@/lib/scheduling';
@@ -25,6 +25,7 @@ import FilterSelect from '@/components/ui/filter-select';
 import { safeArray } from '@/lib/safeArray';
 import { useImpersonationPatch } from '@/hooks/useImpersonationToken';
 import { buildTenantQueryKey } from '@/lib/query/buildTenantQueryKey';
+import { toast } from 'sonner';
 
 // Status habilitados no modal de mudança — ordenados.
 const STATUS_KEYS = ['agendado', 'confirmado', 'concluido', 'cancelado', 'faltou'];
@@ -138,10 +139,15 @@ export default function AppAgenda() {
   // O servidor faz allow-list, conflict check, completed_at auto-stamp e
   // bloqueia tentativa de mexer em campos sensíveis (paid_online, etc).
   const invokeMutation = async (payload) => {
-    const res = await base44.functions.invoke('mutateAppointment', { ...payload, ...impPatch });
+    const res = await base44.functions.invoke('mutateAppointment', {
+      active_unit_id: activeUnitId || undefined,
+      ...payload,
+      ...impPatch,
+    });
     if (res?.data?.error) {
-      const err = new Error(res.data.error);
+      const err = new Error(res.data.message || res.data.error);
       err.code = res.data.error;
+      err.serverMessage = res.data.message;
       throw err;
     }
     return res?.data;
@@ -170,9 +176,10 @@ export default function AppAgenda() {
         SLOT_CONFLICT: 'Conflito de horário: este profissional já tem outro agendamento neste horário.',
         SLOT_BLOCKED: 'Horário bloqueado (almoço/folga/evento). Escolha outro horário.',
         FORBIDDEN_ROLE: 'Seu perfil não tem permissão para essa ação.',
+        FORBIDDEN_UNIT: 'Seu perfil não tem permissão para alterar agendamentos desta unidade.',
         NOT_FOUND: 'Agendamento não encontrado.',
-      }[err?.code] || 'Não foi possível salvar a alteração. Tente novamente.';
-      alert(msg);
+      }[err?.code] || err?.serverMessage || 'Não foi possível salvar a alteração. Tente novamente.';
+      toast.error(msg);
     },
     onSuccess: (_res, vars) => {
       // Reconcilia com o servidor + invalida cadeias derivadas (comissões/financeiro) quando concluído.
@@ -257,8 +264,9 @@ export default function AppAgenda() {
         INVALID_PROFESSIONAL: 'Profissional inválido.',
         MISSING_FIELDS: 'Preencha profissional, serviço e horário.',
         FORBIDDEN_ROLE: 'Seu perfil não tem permissão para criar agendamentos.',
-      }[err?.code] || 'Não foi possível criar o agendamento. Tente novamente.';
-      alert(msg);
+        FORBIDDEN_UNIT: 'Seu perfil não tem permissão para criar agendamentos nesta unidade.',
+      }[err?.code] || err?.serverMessage || 'Não foi possível criar o agendamento. Tente novamente.';
+      toast.error(msg);
     },
   });
 
@@ -300,6 +308,14 @@ export default function AppAgenda() {
   const deleteMutation = useMutation({
     mutationFn: (id) => invokeMutation({ action: 'delete', id }),
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: buildTenantQueryKey({ entity: 'appointments', companyId }) }); setSelectedAppt(null); },
+    onError: (err) => {
+      const msg = {
+        FORBIDDEN_ROLE: 'Seu perfil não tem permissão para excluir agendamentos.',
+        FORBIDDEN_UNIT: 'Seu perfil não tem permissão para excluir agendamentos desta unidade.',
+        NOT_FOUND: 'Agendamento não encontrado.',
+      }[err?.code] || err?.serverMessage || 'Não foi possível excluir o agendamento.';
+      toast.error(msg);
+    },
   });
 
   const weekStart = startOfWeek(currentDate, { weekStartsOn: 1 });
@@ -363,7 +379,7 @@ export default function AppAgenda() {
   };
   const hitsBlock = (proId, dateTime, serviceId) => {
     const dur = services.find(s => s.id === serviceId)?.duration_minutes || 30;
-    return blockedConflict({ professionalId: proId, dateTime, durationMin: dur, blocks: blockedTimes });
+    return blockedConflict({ professionalId: proId, dateTime, durationMin: dur, blocks: blockedTimes, unitId: activeUnitId || null });
   };
 
   const handleCreate = async () => {
@@ -473,7 +489,18 @@ export default function AppAgenda() {
       return start < aEnd && end > aStart;
     });
     if (conflict) {
-      alert('Não é possível redimensionar: conflita com outro agendamento.');
+      toast.error('Não é possível redimensionar: conflita com outro agendamento.');
+      return;
+    }
+    const blockHit = blockedConflict({
+      professionalId: appointment.professional_id,
+      dateTime: appointment.scheduled_at,
+      durationMin: newDurationMin,
+      blocks: blockedTimes,
+      unitId: appointment.unit_id || activeUnitId || null,
+    });
+    if (blockHit) {
+      toast.error('Não é possível redimensionar: o novo período invade um horário bloqueado.');
       return;
     }
     updateMutation.mutate({
@@ -594,47 +621,6 @@ export default function AppAgenda() {
 
         {isAllUnits && (
           <AllUnitsNotice message="Você está vendo a agenda consolidada de todas as unidades. Para criar um novo agendamento, selecione uma unidade específica." />
-        )}
-
-        {/* Barra rápida de próximos agendamentos confirmados */}
-        {upcomingAppointments.length > 0 && (
-          <div className="mb-4 rounded-2xl border border-emerald-200 dark:border-emerald-500/25 bg-emerald-50/70 dark:bg-emerald-500/[0.06] px-4 py-3 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs font-bold text-emerald-700 dark:text-emerald-300">
-              <Calendar className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-              <span>Próximos agendamentos confirmados ({upcomingAppointments.length}):</span>
-            </div>
-            <div className="flex items-center gap-2 flex-wrap">
-              {upcomingAppointments.slice(0, 12).map(a => {
-                const d = new Date(a.scheduled_at);
-                const isSelectedDay = isSameDay(d, currentDate);
-                return (
-                  <button
-                    key={a.id}
-                    type="button"
-                    onClick={() => {
-                      setCurrentDate(d);
-                      setSelectedAppt(a);
-                    }}
-                    className={`text-xs px-3 py-1.5 rounded-xl border transition-all flex items-center gap-2 ${
-                      isSelectedDay
-                        ? 'bg-emerald-100 dark:bg-emerald-500/20 border-emerald-400 dark:border-emerald-400/50 text-emerald-900 dark:text-emerald-100 font-bold'
-                        : 'bg-white dark:bg-white/[0.04] border-slate-200 dark:border-white/10 text-slate-700 dark:text-white/80 hover:bg-slate-50 dark:hover:bg-white/[0.08]'
-                    }`}
-                  >
-                    <span>{a.customer_name || 'Cliente'} · {a.service_name || 'Corte'}</span>
-                    <span className="text-emerald-700 dark:text-emerald-300 font-bold">{format(d, "dd/MM 'às' HH:mm")}</span>
-                    {(a.paid_online || a.paid || a.asaas_payment_id) && (
-                      <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-500/25 text-emerald-800 dark:text-emerald-200">
-                        {a.payment_status === 'confirmed_card' || a.payment_method === 'credit_card' || a.payment_method === 'card'
-                          ? 'PAGO CARTÃO'
-                          : 'PAGO PIX'}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
         )}
 
         {/* Seletor de dias da semana — pílulas compactas (densidade 87%) */}

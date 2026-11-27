@@ -3,6 +3,7 @@
 // Garante execução livre de RLS (via Supabase Service Role) e resposta HTTP 200 contínua para evitar pausa na fila do Asaas.
 
 import { createClient } from '@supabase/supabase-js';
+import { dispatchAppointmentConfirmationServer } from '../server/whatsappAutomation.js';
 
 const FALLBACK_SUPABASE_URL = 'https://ijitvgzcbvguacsveccy.supabase.co';
 const FALLBACK_SUPABASE_ANON_KEY =
@@ -160,31 +161,46 @@ export async function handleAsaasWebhook(req, res) {
 
         // 6A. Trata Agendamento de Cliente na tabela 'appointments'
         try {
-          let apptQuery = sb.from('appointments').select('id, company_id, status, payment_status');
-          if (externalRef.startsWith('booking:')) {
-            const bookingApptId = externalRef.slice('booking:'.length);
-            apptQuery = apptQuery.eq('id', bookingApptId);
-          } else if (paymentId) {
-            apptQuery = apptQuery.or(`payment_id.eq.${paymentId},asaas_payment_id.eq.${paymentId}`);
-          }
-
-          const { data: apptRow, error: apptErr } = await apptQuery.maybeSingle();
-          if (apptErr) {
-            console.warn('[Asaas Webhook] Erro ao consultar appointments:', apptErr.message);
-          } else if (apptRow?.id) {
-            matched = true;
-            console.log(`[Asaas Webhook] ✅ Confirmando pagamento do agendamento ${apptRow.id}`);
-            await sb
+          if (externalRef.startsWith('booking:') || paymentId) {
+            let apptQuery = sb
               .from('appointments')
-              .update({
-                status: 'confirmado',
-                payment_status: 'confirmed',
-                paid: true,
-                paid_at: new Date().toISOString(),
-                updated_at: new Date().toISOString(),
-              })
-              .eq('id', apptRow.id);
-            outcome.appointment_id = apptRow.id;
+              .select('id, company_id, unit_id, customer_id, customer_name, customer_phone, service_name, professional_name, scheduled_at, date, time, status, payment_status, review_token');
+            if (externalRef.startsWith('booking:')) {
+              const bookingApptId = externalRef.slice('booking:'.length);
+              apptQuery = apptQuery.eq('id', bookingApptId);
+            } else if (paymentId) {
+              apptQuery = apptQuery.or(`payment_id.eq.${paymentId},asaas_payment_id.eq.${paymentId}`);
+            }
+
+            const { data: apptRow, error: apptErr } = await apptQuery.maybeSingle();
+            if (apptErr) {
+              console.warn('[Asaas Webhook] Erro ao consultar appointments:', apptErr.message);
+            } else if (apptRow?.id) {
+              matched = true;
+              console.log(`[Asaas Webhook] ✅ Confirmando pagamento do agendamento ${apptRow.id}`);
+              await sb
+                .from('appointments')
+                .update({
+                  status: 'confirmado',
+                  payment_status: 'confirmed',
+                  paid: true,
+                  paid_at: new Date().toISOString(),
+                  updated_at: new Date().toISOString(),
+                })
+                .eq('id', apptRow.id);
+              outcome.appointment_id = apptRow.id;
+
+              // Disparo transacional não-bloqueante de confirmação via WhatsApp (idempotente por appointment_id)
+              try {
+                const waResult = await dispatchAppointmentConfirmationServer({
+                  appointment: { ...apptRow, status: 'confirmado' },
+                  companyId: apptRow.company_id,
+                });
+                outcome.whatsapp_confirmation = waResult?.status || (waResult?.skipped ? waResult.reason : 'unknown');
+              } catch (waErr) {
+                console.warn('[Asaas Webhook] Aviso não-bloqueante no WhatsApp de confirmação:', waErr?.message);
+              }
+            }
           }
         } catch (apptException) {
           console.error('[Asaas Webhook] Falha ao processar agendamento:', apptException.message);
@@ -192,33 +208,85 @@ export async function handleAsaasWebhook(req, res) {
 
         // 6B. Trata Assinatura de Clube do Cliente ('customer_subscriptions')
         try {
-          let custSubQuery = sb.from('customer_subscriptions').select('id, company_id, customer_id, status');
-          if (externalRef.startsWith('customerPlan:')) {
-            const planSubId = externalRef.slice('customerPlan:'.length);
-            custSubQuery = custSubQuery.eq('id', planSubId);
-          } else if (subscriptionId) {
-            custSubQuery = custSubQuery.eq('asaas_subscription_id', subscriptionId);
-          }
+          if (externalRef.startsWith('customerPlan:') || subscriptionId) {
+            let custSubQuery = sb.from('customer_subscriptions').select('*');
+            if (externalRef.startsWith('customerPlan:')) {
+              const planSubId = externalRef.slice('customerPlan:'.length);
+              custSubQuery = custSubQuery.eq('id', planSubId);
+            } else if (subscriptionId) {
+              custSubQuery = custSubQuery.eq('asaas_subscription_id', subscriptionId);
+            }
 
-          const { data: custSubRow, error: custSubErr } = await custSubQuery.maybeSingle();
-          if (custSubErr) {
-            console.warn('[Asaas Webhook] Erro ao consultar customer_subscriptions:', custSubErr.message);
-          } else if (custSubRow?.id) {
-            matched = true;
-            console.log(`[Asaas Webhook] ✅ Renovando assinatura de cliente ${custSubRow.id}`);
-            const now = new Date();
-            const cycleEnd = new Date(now.getFullYear(), now.getMonth() + 1, now.getDate()).toISOString();
-            await sb
-              .from('customer_subscriptions')
-              .update({
+            const { data: custSubRow, error: custSubErr } = await custSubQuery.maybeSingle();
+            if (custSubErr) {
+              console.warn('[Asaas Webhook] Erro ao consultar customer_subscriptions:', custSubErr.message);
+            } else if (custSubRow?.id) {
+              matched = true;
+
+              // Resolve o limite mensal configurado no plano (tabela plans) com fallback para o snapshot da assinatura
+              let planRow = null;
+              if (custSubRow.plan_id) {
+                const { data: fetchedPlan } = await sb
+                  .from('plans')
+                  .select('id, name, type, usage_limit, price_monthly')
+                  .eq('id', custSubRow.plan_id)
+                  .maybeSingle();
+                if (fetchedPlan) planRow = fetchedPlan;
+              }
+
+              const resolvedPlanType = String(
+                planRow?.type || custSubRow.plan_type_snapshot || 'limited'
+              ).trim().toLowerCase();
+              const isUnlimited = resolvedPlanType === 'unlimited';
+              const rawPlanLimit = planRow?.usage_limit ?? custSubRow.plan_usage_limit_snapshot ?? 0;
+              const numericLimit = Number(rawPlanLimit);
+              const resetUsesRemaining = isUnlimited
+                ? 9999
+                : (Number.isFinite(numericLimit) && numericLimit >= 0 ? numericLimit : 0);
+
+              console.log(
+                `[Asaas Webhook] ✅ Renovando assinatura de cliente ${custSubRow.id} | Limite mensal resetado para ${resetUsesRemaining} (${resolvedPlanType})`
+              );
+
+              const now = new Date();
+              const nowIso = now.toISOString();
+              const cycleEnd = new Date(now.getFullYear(), now.getMonth() + 1, now.getDate()).toISOString();
+
+              const subUpdatePayload = {
                 status: 'active',
                 last_payment_status: 'pago',
-                current_period_start: now.toISOString(),
+                current_period_start: nowIso,
                 current_period_end: cycleEnd,
-                updated_at: now.toISOString(),
-              })
-              .eq('id', custSubRow.id);
-            outcome.customer_subscription_id = custSubRow.id;
+                current_cycle_start: nowIso,
+                current_cycle_end: cycleEnd,
+                uses_remaining: resetUsesRemaining,
+                plan_usage_limit_snapshot: resetUsesRemaining,
+                plan_type_snapshot: resolvedPlanType,
+                updated_at: nowIso,
+              };
+
+              const payloadCopy = { ...subUpdatePayload };
+              for (let attempt = 0; attempt < 12; attempt++) {
+                const { error: subUpdErr } = await sb
+                  .from('customer_subscriptions')
+                  .update(payloadCopy)
+                  .eq('id', custSubRow.id);
+                if (!subUpdErr) break;
+                const matchCol = subUpdErr.message?.match(
+                  /column "([^"]+)" of relation|Could not find the '([^']+)' column/i
+                );
+                const missingCol = matchCol?.[1] || matchCol?.[2];
+                if (missingCol && missingCol in payloadCopy && missingCol !== 'id') {
+                  delete payloadCopy[missingCol];
+                  continue;
+                }
+                console.warn('[Asaas Webhook] Aviso ao atualizar customer_subscriptions:', subUpdErr.message);
+                break;
+              }
+
+              outcome.customer_subscription_id = custSubRow.id;
+              outcome.uses_remaining_reset = resetUsesRemaining;
+            }
           }
         } catch (custSubException) {
           console.error('[Asaas Webhook] Falha ao processar customer_subscription:', custSubException.message);

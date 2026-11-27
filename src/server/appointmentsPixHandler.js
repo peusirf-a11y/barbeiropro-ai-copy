@@ -6,6 +6,11 @@ import {
   formatAllowedWeekdaysError,
   toBrasiliaDateParts,
 } from '../lib/businessHours.js';
+import {
+  appointmentConflict,
+  blockedConflict,
+} from '../lib/scheduling.js';
+import { dispatchAppointmentConfirmationServer } from './whatsappAutomation.js';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function toSafeUuid(val) {
@@ -393,8 +398,11 @@ async function upsertAppointmentForPix({
         return startTime;
       })();
 
+    const safeUnitId = toSafeUuid(booking?.unitId || booking?.unit_id || booking?.active_unit_id);
+
     const insertPayload = {
       company_id: companyId,
+      ...(safeUnitId ? { unit_id: safeUnitId } : {}),
       service_id: validServiceId,
       service_name: resolvedServiceName,
       professional_id: validProfessionalId,
@@ -813,7 +821,25 @@ export async function handleCreateCardPayment(body = {}) {
       };
     }
 
-    // 2º PASSO (Agendamento avulso): Cria e captura a cobrança com Cartão de Crédito no Asaas (POST /v3/payments)
+    // 2º PASSO (Agendamento avulso): Valida conflitos e bloqueios antes de cobrar no cartão
+    if (!body.skipAppointmentRecord) {
+      const slotCheck = await validateSlotConflictAndBlocksServerSide({
+        ...(booking || {}),
+        company_id: companyId,
+      });
+      if (!slotCheck.allowed) {
+        return {
+          status: slotCheck.status || 409,
+          body: {
+            success: false,
+            error: slotCheck.error,
+            message: slotCheck.message,
+          },
+        };
+      }
+    }
+
+    // Cria e captura a cobrança com Cartão de Crédito no Asaas (POST /v3/payments)
     const buildPaymentBody = (val) => ({
       customer: customerId,
       billingType: 'CREDIT_CARD',
@@ -917,6 +943,20 @@ export async function handleCreateCardPayment(body = {}) {
       targetPaymentStatus: 'confirmed_card',
     });
 
+    if (confirmedAppt) {
+      await dispatchAppointmentConfirmationServer({
+        appointment: {
+          ...confirmedAppt,
+          customer_name: confirmedAppt.customer_name || clientName,
+          customer_phone: confirmedAppt.customer_phone || clientPhone,
+          service_name: confirmedAppt.service_name || booking?.service_name || booking?.serviceName,
+          professional_name: confirmedAppt.professional_name || booking?.professional_name || booking?.professionalName,
+          status: 'confirmado',
+        },
+        companyId,
+      }).catch(() => {});
+    }
+
     return {
       status: 200,
       body: {
@@ -963,6 +1003,24 @@ export async function handleCreatePix(body = {}) {
     const validCpf = resolveValidCpf(body.clientCpf || body.client_cpf || body.customer_cpf);
     const rawPrice = Number(body.price || body.amount || 0);
     const servicePrice = rawPrice > 0 ? rawPrice : 35.0;
+
+    // Antes de gerar cobrança Pix para agendamento, valida conflitos e bloqueios no servidor
+    if (!skipAppointmentRecord) {
+      const slotCheck = await validateSlotConflictAndBlocksServerSide({
+        ...body,
+        company_id: companyId,
+      });
+      if (!slotCheck.allowed) {
+        return {
+          status: slotCheck.status || 409,
+          body: {
+            success: false,
+            error: slotCheck.error,
+            message: slotCheck.message,
+          },
+        };
+      }
+    }
 
     // Busca a 'asaas_api_key' da barbearia em 'companies' pelo companyId (ou usa ASAAS_API_KEY da plataforma se for assinatura SaaS)
     let asaasApiKey = '';
@@ -1349,6 +1407,20 @@ export async function handlePaymentStatus(paymentId, appointmentId, companyId, b
         targetPaymentStatus: isCard ? 'confirmed_card' : 'confirmed',
       });
 
+      if (confirmedAppt) {
+        await dispatchAppointmentConfirmationServer({
+          appointment: {
+            ...confirmedAppt,
+            customer_name: confirmedAppt.customer_name || sanitizedBooking?.customer_name || sanitizedBooking?.clientName,
+            customer_phone: confirmedAppt.customer_phone || sanitizedBooking?.customer_phone || sanitizedBooking?.clientPhone,
+            service_name: confirmedAppt.service_name || sanitizedBooking?.service_name || sanitizedBooking?.serviceName,
+            professional_name: confirmedAppt.professional_name || sanitizedBooking?.professional_name || sanitizedBooking?.professionalName,
+            status: 'confirmado',
+          },
+          companyId: targetCompanyId || confirmedAppt.company_id,
+        }).catch(() => {});
+      }
+
       return {
         status: 200,
         body: {
@@ -1483,6 +1555,168 @@ export async function validateSubscriptionWeekdayServerSide(payload = {}) {
   return { allowed: true, allowedWeekdays, dayOfWeek };
 }
 
+/**
+ * Valida no servidor conflitos de horário com agendamentos ativos e bloqueios pontuais/recorrentes
+ * (no fuso de Brasília, usando a mesma lógica de src/lib/scheduling.js).
+ */
+export async function validateSlotConflictAndBlocksServerSide(payload = {}) {
+  if (!supabase) return { allowed: true };
+
+  const companyId = toSafeUuid(payload?.company_id || payload?.companyId);
+  if (!companyId) return { allowed: true };
+
+  const scheduledRaw =
+    payload?.scheduled_at ||
+    payload?.start_time ||
+    payload?.startTime ||
+    (payload?.date ? `${String(payload.date).slice(0, 10)}T${String(payload.time || '09:00').slice(0, 5)}:00-03:00` : null);
+
+  if (!scheduledRaw) return { allowed: true };
+
+  const targetStatus = String(payload?.status || 'agendado').trim().toLowerCase();
+  if (['cancelado', 'faltou', 'cancelled', 'rejeitado', 'failed', 'expired'].includes(targetStatus)) {
+    return { allowed: true };
+  }
+
+  const rawProId = payload?.professional_id || payload?.professionalId || null;
+  const isAnyPro = !rawProId || String(rawProId).toLowerCase() === 'any';
+  const proId = isAnyPro ? null : toSafeUuid(rawProId) || String(rawProId);
+  const serviceId = toSafeUuid(payload?.service_id || payload?.serviceId);
+  const unitId = toSafeUuid(payload?.unit_id || payload?.unitId || payload?.active_unit_id);
+  const excludeId = toSafeUuid(payload?.exclude_id || payload?.excludeId || payload?.id);
+
+  try {
+    const [apptsRes, blocksRes, servicesRes, prosRes] = await Promise.all([
+      supabase
+        .from('appointments')
+        .select('id, professional_id, service_id, unit_id, status, scheduled_at, start_time, date, time, custom_duration_minutes, duration_minutes')
+        .eq('company_id', companyId)
+        .limit(1000),
+      supabase
+        .from('blocked_times')
+        .select('*')
+        .eq('company_id', companyId)
+        .limit(500),
+      supabase
+        .from('services')
+        .select('id, duration_minutes')
+        .eq('company_id', companyId)
+        .limit(500),
+      isAnyPro
+        ? supabase
+            .from('professionals')
+            .select('id, is_active, active, service_ids, unit_ids')
+            .eq('company_id', companyId)
+            .limit(200)
+        : Promise.resolve({ data: [] }),
+    ]);
+
+    const serviceDurMap = new Map(
+      (servicesRes?.data || []).map((s) => [String(s.id), Math.max(5, Number(s.duration_minutes) || 30)])
+    );
+
+    const requestedDuration = Math.max(
+      5,
+      Number(payload?.custom_duration_minutes || payload?.duration_minutes) ||
+        (serviceId ? serviceDurMap.get(String(serviceId)) : 0) ||
+        30
+    );
+
+    const normalizedAppts = (apptsRes?.data || []).map((a) => ({
+      ...a,
+      scheduled_at: a.scheduled_at || a.start_time || (a.date ? `${String(a.date).slice(0, 10)}T${String(a.time || '09:00').slice(0, 5)}:00-03:00` : null),
+      __duration:
+        Number(a.custom_duration_minutes || a.duration_minutes) ||
+        (a.service_id ? serviceDurMap.get(String(a.service_id)) : 0) ||
+        30,
+    }));
+
+    const blocks = blocksRes?.data || [];
+
+    if (isAnyPro) {
+      const eligiblePros = (prosRes?.data || []).filter((p) => {
+        if (p.is_active === false || p.active === false) return false;
+        if (serviceId && Array.isArray(p.service_ids) && p.service_ids.length > 0 && !p.service_ids.includes(serviceId)) {
+          return false;
+        }
+        if (unitId && Array.isArray(p.unit_ids) && p.unit_ids.length > 0 && !p.unit_ids.includes(unitId)) {
+          return false;
+        }
+        return true;
+      });
+
+      if (eligiblePros.length > 0) {
+        const availablePro = eligiblePros.find((p) => {
+          const isBlocked = blockedConflict({
+            professionalId: p.id,
+            dateTime: scheduledRaw,
+            durationMin: requestedDuration,
+            blocks,
+            unitId,
+          });
+          if (isBlocked) return false;
+          return !appointmentConflict({
+            professionalId: p.id,
+            dateTime: scheduledRaw,
+            durationMin: requestedDuration,
+            appointments: normalizedAppts,
+            excludeId,
+          });
+        });
+
+        if (!availablePro) {
+          return {
+            allowed: false,
+            status: 409,
+            error: 'SLOT_CONFLICT',
+            message: 'Nenhum profissional disponível neste horário. Escolha outro horário.',
+          };
+        }
+      }
+      return { allowed: true };
+    }
+
+    if (
+      blockedConflict({
+        professionalId: proId,
+        dateTime: scheduledRaw,
+        durationMin: requestedDuration,
+        blocks,
+        unitId,
+      })
+    ) {
+      return {
+        allowed: false,
+        status: 409,
+        error: 'SLOT_BLOCKED',
+        message: 'Horário bloqueado (almoço, folga ou evento). Escolha outro horário.',
+      };
+    }
+
+    if (
+      appointmentConflict({
+        professionalId: proId,
+        dateTime: scheduledRaw,
+        durationMin: requestedDuration,
+        appointments: normalizedAppts,
+        excludeId,
+      })
+    ) {
+      return {
+        allowed: false,
+        status: 409,
+        error: 'SLOT_CONFLICT',
+        message: 'Conflito de horário: este profissional já possui outro agendamento neste intervalo.',
+      };
+    }
+
+    return { allowed: true };
+  } catch (err) {
+    console.warn('[appointmentsPixHandler] Aviso na validação server-side de slot:', err?.message);
+    return { allowed: true };
+  }
+}
+
 export async function handleCreateAppointment(body = {}) {
   try {
     const check = await validateSubscriptionWeekdayServerSide(body);
@@ -1493,6 +1727,18 @@ export async function handleCreateAppointment(body = {}) {
           success: false,
           error: check.error,
           message: check.error,
+        },
+      };
+    }
+
+    const slotCheck = await validateSlotConflictAndBlocksServerSide(body);
+    if (!slotCheck.allowed) {
+      return {
+        status: slotCheck.status || 409,
+        body: {
+          success: false,
+          error: slotCheck.error,
+          message: slotCheck.message,
         },
       };
     }

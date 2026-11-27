@@ -7,11 +7,13 @@ import { Link } from 'react-router-dom';
 import RetentionCampaignsCard from '@/components/dashboard/RetentionCampaignsCard';
 
 export default function CRMOverviewTab({ companyId, customers, messages }) {
-  const sent = messages.filter((m) => m.status === 'enviado').length;
-  const simulated = messages.filter((m) => m.status === 'simulado').length;
-  const errors = messages.filter((m) => m.status === 'erro').length;
+  const sent = messages.filter((m) => m.status === 'sent' || m.status === 'enviado').length;
+  const simulated = messages.filter((m) => m.status === 'simulated' || m.status === 'simulado').length;
+  const errors = messages.filter((m) => m.status === 'failed' || m.status === 'erro').length;
 
-  const reactivationMsgs = messages.filter((m) => m.type === 'reativacao' && m.status !== 'erro');
+  const reactivationMsgs = messages.filter(
+    (m) => (m.type === 'reativacao' || m.type?.startsWith('crm_')) && m.status !== 'failed' && m.status !== 'erro'
+  );
   const recoveredCustomerIds = new Set();
   reactivationMsgs.forEach((rm) => {
     const c = customers.find((c) => c.id === rm.customer_id);

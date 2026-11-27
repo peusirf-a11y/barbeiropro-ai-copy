@@ -20,6 +20,7 @@ import SaasPaymentModal from '@/components/billing/SaasPaymentModal';
 import StandardModal from '@/components/ui/standard-modal';
 import { useToast } from '@/components/ui/use-toast';
 import { calculateSubscriptionPrice, formatBRL } from '@/lib/planPricing';
+import { buildSupportWhatsAppUrl } from '@/lib/supportContact';
 
 const STATUS_LABEL = {
   trialing: { label: 'Em período grátis', color: 'bg-blue-400/15 text-blue-300 ring-1 ring-blue-400/30' },
@@ -699,7 +700,7 @@ export default function AppAssinatura() {
               </div>
             </div>
             <a
-              href={`https://wa.me/5511999999999?text=${encodeURIComponent(`Olá! Sou assinante do ${planName} (${company?.name || 'Minha Barbearia'}) e preciso de atendimento prioritário.`)}`}
+              href={buildSupportWhatsAppUrl(`Olá! Sou assinante do ${planName} (${company?.name || 'Minha Barbearia'}) e preciso de atendimento prioritário.`)}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#25D366] hover:bg-[#1ebe5d] text-white text-xs sm:text-sm font-bold shadow-sm transition-colors flex-shrink-0"

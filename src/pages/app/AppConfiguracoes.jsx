@@ -20,6 +20,7 @@ import {
   normalizeBusinessHours,
 } from '@/lib/businessHours';
 import { sanitizeHexColor } from '@/lib/colorUtils';
+import { buildSupportWhatsAppUrl } from '@/lib/supportContact';
 
 const defaultHours = getDefaultBusinessHours();
 
@@ -687,7 +688,7 @@ export default function AppConfiguracoes() {
               </div>
             </div>
             <a
-              href={`https://wa.me/5511999999999?text=${encodeURIComponent(`Olá! Preciso de suporte prioritário para a barbearia ${company?.name || ''}.`)}`}
+              href={buildSupportWhatsAppUrl(`Olá! Preciso de suporte prioritário para a barbearia ${company?.name || ''}.`)}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#25D366] hover:bg-[#1ebe5d] text-white text-xs sm:text-sm font-bold shadow-sm transition-colors flex-shrink-0"

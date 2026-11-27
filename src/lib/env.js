@@ -19,6 +19,8 @@ const SCHEMA = {
   VITE_BASE44_APP_ID:            { required: false },
   VITE_BASE44_FUNCTIONS_VERSION: { required: false },
   VITE_BASE44_APP_BASE_URL:      { required: false },
+  VITE_SUPPORT_WHATSAPP:         { required: false, default: '5511999999999' },
+  VITE_PUBLIC_APP_URL:           { required: false },
 };
 
 // Cache simples — evita recomputar a cada chamada.

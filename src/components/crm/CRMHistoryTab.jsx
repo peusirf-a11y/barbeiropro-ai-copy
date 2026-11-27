@@ -15,12 +15,25 @@ const TYPE_LABELS = {
   crm_perdido: 'Perdido',
   crm_vip_inativo: 'VIP em risco',
   crm_fiel_sem_plano: 'Cliente fiel s/ plano',
+  manual: 'Envio manual',
 };
 
 const STATUS_BADGE = {
+  sent: 'bg-emerald-50 dark:bg-emerald-400/[0.12] text-emerald-700 dark:text-emerald-200 border-emerald-200 dark:border-emerald-400/30',
   enviado: 'bg-emerald-50 dark:bg-emerald-400/[0.12] text-emerald-700 dark:text-emerald-200 border-emerald-200 dark:border-emerald-400/30',
+  simulated: 'bg-blue-50 dark:bg-blue-400/[0.12] text-blue-700 dark:text-blue-200 border-blue-200 dark:border-blue-400/30',
   simulado: 'bg-blue-50 dark:bg-blue-400/[0.12] text-blue-700 dark:text-blue-200 border-blue-200 dark:border-blue-400/30',
+  failed: 'bg-rose-50 dark:bg-rose-400/[0.12] text-rose-700 dark:text-rose-200 border-rose-200 dark:border-rose-400/30',
   erro: 'bg-rose-50 dark:bg-rose-400/[0.12] text-rose-700 dark:text-rose-200 border-rose-200 dark:border-rose-400/30',
+};
+
+const STATUS_LABEL = {
+  sent: 'Enviado',
+  enviado: 'Enviado',
+  simulated: 'Simulado',
+  simulado: 'Simulado',
+  failed: 'Falha',
+  erro: 'Falha',
 };
 
 export default function CRMHistoryTab({ messages }) {
@@ -85,11 +98,19 @@ export default function CRMHistoryTab({ messages }) {
                   </td>
                   <td className="px-4 py-3 text-xs text-slate-600 dark:text-white/65">{TYPE_LABELS[m.type] || m.type}</td>
                   <td className="px-4 py-3">
-                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${STATUS_BADGE[m.status] || 'bg-slate-100 dark:bg-white/[0.06] text-slate-600 dark:text-white/65 border-slate-200 dark:border-white/15'}`}>
-                      {m.status}
+                    <span
+                      title={m.error_message || undefined}
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${STATUS_BADGE[m.status] || 'bg-slate-100 dark:bg-white/[0.06] text-slate-600 dark:text-white/65 border-slate-200 dark:border-white/15'}`}
+                    >
+                      {STATUS_LABEL[m.status] || m.status}
                     </span>
                   </td>
-                  <td className="px-4 py-3 text-xs text-slate-600 dark:text-white/60 hidden md:table-cell max-w-md truncate">{m.message_text}</td>
+                  <td className="px-4 py-3 text-xs text-slate-600 dark:text-white/60 hidden md:table-cell max-w-md truncate">
+                    <div>{m.message_text}</div>
+                    {m.error_message && (m.status === 'failed' || m.status === 'erro') && (
+                      <div className="text-[11px] text-rose-600 dark:text-rose-300 truncate mt-0.5">{m.error_message}</div>
+                    )}
+                  </td>
                   <td className="px-4 py-3 text-xs text-slate-500 dark:text-white/45 whitespace-nowrap">
                     {m.sent_at ? new Date(m.sent_at).toLocaleString('pt-BR') : '–'}
                   </td>

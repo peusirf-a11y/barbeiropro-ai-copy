@@ -20,7 +20,24 @@ function parseCookies(cookieHeader = '') {
   return out;
 }
 
+function escapeHtml(value = '') {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function matchesAnyPrefix(pathname, prefixes) {
+  return prefixes.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`));
+}
+
 function forbiddenResponse(role, path, reason) {
+  const safeRole = escapeHtml(role || 'Não autorizado');
+  const safePath = escapeHtml(path || '/');
+  const safeReason = escapeHtml(reason || 'Acesso negado.');
+
   const html = `<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
@@ -35,10 +52,10 @@ function forbiddenResponse(role, path, reason) {
     </div>
     <h1 style="margin:0 0 12px;font-size:22px;font-weight:900;">Acesso Restrito e Bloqueado</h1>
     <p style="margin:0 0 16px;font-size:14px;color:rgba(255,255,255,0.75);line-height:1.5;">
-      ${reason}
+      ${safeReason}
     </p>
     <p style="margin:0 0 24px;font-size:12px;color:#FCA5A5;font-weight:600;">
-      Perfil: ${role || 'Não autorizado'} · Rota: ${path}
+      Perfil: ${safeRole} · Rota: ${safePath}
     </p>
     <a href="/login" style="display:inline-block;padding:10px 20px;border-radius:10px;background:#2563EB;color:#fff;text-decoration:none;font-size:13px;font-weight:700;">
       Voltar para Área Permitida
@@ -56,6 +73,78 @@ function forbiddenResponse(role, path, reason) {
     },
   });
 }
+
+// Regras de rota por papel (espelham src/lib/rolePermissions.js e src/lib/cashPermissions.js)
+const BARBEIRO_RESTRICTED_PREFIXES = [
+  '/app/financeiro',
+  '/app/configuracoes',
+  '/app/equipe',
+  '/app/caixa',
+  '/app/relatorios',
+  '/app/ai-growth',
+  '/app/indicacoes',
+  '/app/indique-ganhe',
+  '/app/crm',
+  '/app/retencao',
+  '/app/automacoes',
+  '/app/avaliacoes',
+  '/app/assinatura',
+  '/app/bloqueios',
+  '/app/servicos',
+  '/app/combos',
+  '/app/planos',
+  '/app/profissionais',
+];
+
+const RECEPCAO_RESTRICTED_PREFIXES = [
+  '/app/financeiro',
+  '/app/comissoes',
+  '/app/relatorios',
+  '/app/ai-growth',
+  '/app/crm',
+  '/app/retencao',
+  '/app/automacoes',
+  '/app/avaliacoes',
+  '/app/indicacoes',
+  '/app/indique-ganhe',
+  '/app/equipe',
+  '/app/configuracoes',
+  '/app/assinatura',
+];
+
+const FINANCEIRO_RESTRICTED_PREFIXES = [
+  '/app/equipe',
+  '/app/configuracoes',
+  '/app/assinatura',
+  '/app/bloqueios',
+  '/app/servicos',
+  '/app/combos',
+  '/app/profissionais',
+  '/app/ai-growth',
+  '/app/crm',
+  '/app/retencao',
+  '/app/automacoes',
+  '/app/avaliacoes',
+  '/app/indicacoes',
+  '/app/indique-ganhe',
+];
+
+const CLASSICO_BLOCKED_PREFIXES = [
+  '/app/combos',
+  '/app/planos',
+  '/app/comissoes',
+  '/app/relatorios',
+  '/app/ai-growth',
+  '/app/crm',
+  '/app/retencao',
+  '/app/avaliacoes',
+  '/app/indicacoes',
+  '/app/indique-ganhe',
+  '/app/equipe',
+  '/app/configuracoes/unidades',
+  '/app/caixa/relatorios',
+  '/app/caixa/auditoria',
+];
 
 export default function middleware(request) {
   try {
@@ -91,7 +180,7 @@ export default function middleware(request) {
         }
       }
 
-      // 2. Proteção de rotas /app/* contra acesso de Parceiro
+      // 2. Proteção de rotas /app/*
       if (pathname.startsWith('/app')) {
         if (role === 'parceiro' || role === 'partner') {
           return forbiddenResponse(
@@ -101,49 +190,38 @@ export default function middleware(request) {
           );
         }
 
-        // 3. Proteção de rotas administrativas/financeiras da barbearia contra acesso de Barbeiro
-        const barberRestrictedPrefixes = [
-          '/app/financeiro',
-          '/app/configuracoes',
-          '/app/equipe',
-          '/app/caixa',
-          '/app/relatorios',
-          '/app/ai-growth',
-          '/app/indicacoes',
-          '/app/indique-ganhe',
-        ];
-        if (
-          role === 'barbeiro' &&
-          barberRestrictedPrefixes.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`))
-        ) {
-          return forbiddenResponse(
-            'Barbeiro',
-            pathname,
-            'O perfil Profissional / Barbeiro não possui autorização para acessar módulos financeiros, equipe ou configurações da barbearia.'
-          );
+        // 3. Proteção granular por perfil da equipe (alinhada a rolePermissions.js)
+        if (!isSuper) {
+          if (role === 'barbeiro' && matchesAnyPrefix(pathname, BARBEIRO_RESTRICTED_PREFIXES)) {
+            return forbiddenResponse(
+              'Barbeiro',
+              pathname,
+              'O perfil Profissional / Barbeiro não possui autorização para acessar módulos administrativos, financeiros, equipe ou configurações da barbearia.'
+            );
+          }
+
+          if (role === 'recepcao' && matchesAnyPrefix(pathname, RECEPCAO_RESTRICTED_PREFIXES)) {
+            return forbiddenResponse(
+              'Recepção',
+              pathname,
+              'O perfil Recepção não possui autorização para acessar módulos financeiros, comissões, relatórios, equipe ou configurações da barbearia.'
+            );
+          }
+
+          if (role === 'financeiro' && matchesAnyPrefix(pathname, FINANCEIRO_RESTRICTED_PREFIXES)) {
+            return forbiddenResponse(
+              'Financeiro',
+              pathname,
+              'O perfil Financeiro não possui autorização para acessar gestão de equipe, catálogo ou configurações da barbearia.'
+            );
+          }
         }
       }
     }
 
     // 4. Bloqueio por Plano Clássico no nível de middleware HTTP
     if (!isSuper && plan === 'classico' && pathname.startsWith('/app')) {
-      const classicoBlockedPrefixes = [
-        '/app/combos',
-        '/app/planos',
-        '/app/comissoes',
-        '/app/relatorios',
-        '/app/ai-growth',
-        '/app/crm',
-        '/app/retencao',
-        '/app/avaliacoes',
-        '/app/indicacoes',
-        '/app/indique-ganhe',
-        '/app/equipe',
-        '/app/configuracoes/unidades',
-        '/app/caixa/relatorios',
-        '/app/caixa/auditoria',
-      ];
-      if (classicoBlockedPrefixes.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`))) {
+      if (matchesAnyPrefix(pathname, CLASSICO_BLOCKED_PREFIXES)) {
         return forbiddenResponse(
           'Plano Clássico',
           pathname,

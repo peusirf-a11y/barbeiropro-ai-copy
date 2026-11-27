@@ -5,7 +5,7 @@ import { useState, useEffect, useMemo } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { base44 } from '@/api/base44Client';
 import { useToast } from '@/components/ui/use-toast';
-import { Zap, Save, FlaskConical, AlertCircle, Filter } from 'lucide-react';
+import { Zap, Save, FlaskConical, AlertCircle, Filter, Send } from 'lucide-react';
 import { CAMPAIGN_KEYS, mergeCampaignsConfig } from '@/lib/lifecycleCampaigns';
 import CampaignEditor from './CampaignEditor';
 
@@ -76,6 +76,42 @@ export default function LifecycleCampaignsSection({
       });
     },
     onError: (err) => toast({ title: 'Erro no teste', description: err.message, variant: 'destructive' }),
+  });
+
+  const runNowMutation = useMutation({
+    mutationFn: () =>
+      base44.functions.invoke('runLifecycleCampaigns', {
+        company_id: company.id,
+        dry_run: false,
+        limit: 50,
+      }),
+    onSuccess: (res) => {
+      const data = res?.data || {};
+      queryClient.invalidateQueries({ queryKey: ['whatsapp-messages'] });
+      queryClient.invalidateQueries({ queryKey: ['crm-messages-7d'] });
+      queryClient.invalidateQueries({ queryKey: ['customers-crm'] });
+      if (data.skipped_reason === 'WHATSAPP_DISABLED') {
+        toast({
+          title: 'WhatsApp automático desligado',
+          description: 'Ative o envio automático em Parâmetros Gerais de Envio antes de disparar.',
+          variant: 'destructive',
+        });
+        return;
+      }
+      const sent = Number(data.sent || 0);
+      const simulated = Number(data.simulated || 0);
+      const failed = Number(data.failed || 0);
+      const totalProcessed = sent + simulated + failed;
+      toast({
+        title: totalProcessed > 0
+          ? `Disparo concluído (${sent} enviado(s)${simulated ? `, ${simulated} simulado(s)` : ''}${failed ? `, ${failed} falha(s)` : ''})`
+          : 'Nenhum cliente elegível para disparo agora',
+        description: totalProcessed > 0
+          ? 'Todos os envios foram registrados no Histórico de Envios.'
+          : 'Sem clientes elegíveis fora da janela de cooldown.',
+      });
+    },
+    onError: (err) => toast({ title: 'Erro ao disparar campanhas', description: err.message, variant: 'destructive' }),
   });
 
   const updateCampaign = (key, newCfg) => {
@@ -172,12 +208,22 @@ export default function LifecycleCampaignsSection({
         <button
           type="button"
           onClick={() => testMutation.mutate()}
-          disabled={testMutation.isPending || enabledCount === 0}
+          disabled={testMutation.isPending || runNowMutation.isPending || enabledCount === 0}
           className="inline-flex items-center gap-2 bg-slate-50 dark:bg-white/[0.04] border border-slate-200 dark:border-white/15 text-slate-700 dark:text-white px-4 py-2.5 rounded-xl text-sm font-semibold hover:border-blue-300 dark:hover:border-blue-400/40 hover:text-[#2563EB] dark:hover:text-[#93C5FD] hover:bg-slate-100 dark:hover:bg-white/[0.08] disabled:opacity-50 disabled:cursor-not-allowed transition-all cursor-pointer"
           title={enabledCount === 0 ? 'Ative pelo menos uma campanha' : 'Simula o envio sem disparar mensagens'}
         >
           <FlaskConical className={`w-4 h-4 ${testMutation.isPending ? 'animate-pulse' : ''}`} />
           {testMutation.isPending ? 'Testando...' : 'Simular disparos (dry-run)'}
+        </button>
+        <button
+          type="button"
+          onClick={() => runNowMutation.mutate()}
+          disabled={runNowMutation.isPending || testMutation.isPending || enabledCount === 0 || whatsappOff || dirty}
+          className="inline-flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2.5 rounded-xl text-sm font-semibold disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-sm cursor-pointer"
+          title={dirty ? 'Salve as alterações antes de disparar' : whatsappOff ? 'Ative o envio automático acima' : 'Executa o disparo real das campanhas ativas'}
+        >
+          <Send className={`w-4 h-4 ${runNowMutation.isPending ? 'animate-pulse' : ''}`} />
+          {runNowMutation.isPending ? 'Disparando...' : 'Disparar agora'}
         </button>
         {dirty && (
           <span className="text-[11px] text-amber-600 dark:text-amber-300 font-semibold">Você tem mudanças não salvas</span>

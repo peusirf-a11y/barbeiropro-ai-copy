@@ -16,13 +16,15 @@ async function invokeSubscriptionMutation(payload) {
   const data = res?.data;
   if (data?.error) {
     const map = {
-      ALREADY_SUBSCRIBED: 'Cliente já tem uma assinatura ativa.',
+      ALREADY_SUBSCRIBED: 'Cliente já tem uma assinatura ativa ou pendente.',
       PLAN_INACTIVE: 'Esse plano está inativo.',
-      AUTOMATIC_BILLING_MANAGED: 'Assinatura gerenciada por cobrança automática.',
+      PAYMENT_REQUIRED: 'Este plano exige confirmação de pagamento antes de ativar.',
+      ASAAS_CANCEL_FAILED: 'Falha ao cancelar a assinatura no Asaas. Tente novamente.',
+      AUTOMATIC_BILLING_MANAGED: 'Assinatura gerenciada por cobrança automática no Asaas.',
       NOT_FOUND: 'Não foi possível localizar a assinatura.',
       FORBIDDEN_ROLE: 'Seu perfil não tem permissão para essa ação.',
     };
-    throw new Error(map[data.error] || data.error);
+    throw new Error(map[data.error] || data.message || data.error);
   }
   return data;
 }
@@ -43,7 +45,9 @@ export default function CustomerSubscriptionPanel({ customer, companyId }) {
     },
     enabled: !!customer.id,
   });
-  const activeSub = subscriptions.find(s => s.status === 'active');
+  const activeSub = subscriptions.find(
+    (s) => s.status === 'active' || s.status === 'pending_payment'
+  );
 
   // Planos da barbearia (CustomerPlan ainda direto — não é tenant-sensitive cross-leak;
   // já filtra por company_id e é read-only no painel).
@@ -81,13 +85,16 @@ export default function CustomerSubscriptionPanel({ customer, companyId }) {
       company_id: companyId,
       plan_id: plan.id,
     }),
-    onSuccess: () => {
+    onSuccess: (data) => {
       setErrorMsg('');
       setShowPicker(false);
       invalidate();
+      const isPending = data?.subscription?.status === 'pending_payment';
       toast({
-        title: 'Assinatura ativada!',
-        description: 'O plano foi vinculado ao cliente com sucesso.',
+        title: isPending ? 'Assinatura criada (aguardando pagamento)' : 'Assinatura ativada!',
+        description: isPending
+          ? 'Confirme o pagamento para liberar os usos mensais do plano.'
+          : 'O plano foi vinculado ao cliente com sucesso.',
       });
     },
     onError: (err) => setErrorMsg(err?.message || 'Erro ao assinar plano.'),
@@ -106,7 +113,11 @@ export default function CustomerSubscriptionPanel({ customer, companyId }) {
       // Atualiza otimisticamente o cache local para resposta visual instantânea
       queryClient.setQueryData(['subscription', customer.id], (old = []) =>
         Array.isArray(old)
-          ? old.map((s) => (s.status === 'active' ? { ...s, status: 'canceled' } : s))
+          ? old.map((s) =>
+              s.id === activeSub?.id || s.status === 'active' || s.status === 'pending_payment'
+                ? { ...s, status: 'canceled' }
+                : s
+            )
           : []
       );
       invalidate();
@@ -217,7 +228,15 @@ export default function CustomerSubscriptionPanel({ customer, companyId }) {
                   R$ {resolvedPlanPrice}/mês
                 </div>
               </div>
-              <span className="text-[10px] font-bold uppercase bg-emerald-400/20 text-emerald-200 border border-emerald-400/30 px-2 py-0.5 rounded-full">Ativa</span>
+              {activeSub.status === 'pending_payment' ? (
+                <span className="text-[10px] font-bold uppercase bg-amber-400/20 text-amber-200 border border-amber-400/30 px-2 py-0.5 rounded-full">
+                  Aguardando pagamento
+                </span>
+              ) : (
+                <span className="text-[10px] font-bold uppercase bg-emerald-400/20 text-emerald-200 border border-emerald-400/30 px-2 py-0.5 rounded-full">
+                  Ativa
+                </span>
+              )}
             </div>
             <div className="text-sm font-semibold text-[#93C5FD] mt-2">{formatUsage(activeSub)}</div>
             {activeSub.current_cycle_end && (
@@ -238,14 +257,18 @@ export default function CustomerSubscriptionPanel({ customer, companyId }) {
                 <span className="flex items-center gap-1 text-amber-300 font-semibold">
                   <AlertCircle className="w-3 h-3" /> {activeSub.last_payment_status === 'atrasado' ? 'Atrasado' : 'Pendente'}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => markPaidMutation.mutate()}
-                  disabled={markPaidMutation.isPending}
-                  className="ml-auto text-[#93C5FD] font-semibold hover:text-white transition-colors cursor-pointer"
-                >
-                  Marcar como pago
-                </button>
+                {activeSub.asaas_subscription_id ? (
+                  <span className="ml-auto text-[11px] text-white/45">Cobrança automática Asaas</span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => markPaidMutation.mutate()}
+                    disabled={markPaidMutation.isPending}
+                    className="ml-auto text-[#93C5FD] font-semibold hover:text-white transition-colors cursor-pointer"
+                  >
+                    Marcar como pago
+                  </button>
+                )}
               </>
             )}
           </div>

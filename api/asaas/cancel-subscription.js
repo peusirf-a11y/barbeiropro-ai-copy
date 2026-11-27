@@ -35,7 +35,12 @@ export default async function handler(req, res) {
   const query = req.query || {};
   const mergedPayload = {
     ...(body || {}),
+    scope: body?.scope || query.scope,
     company_id: body?.company_id || body?.companyId || query.company_id || query.companyId,
+    customer_subscription_id:
+      body?.customer_subscription_id || body?.customerSubscriptionId || query.customer_subscription_id,
+    asaas_subscription_id:
+      body?.asaas_subscription_id || body?.asaasSubscriptionId || query.asaas_subscription_id,
     subscription_id:
       body?.subscription_id || body?.subscriptionId || query.subscription_id || query.subscriptionId,
     email: body?.email || query.email,

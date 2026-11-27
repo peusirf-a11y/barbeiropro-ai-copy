@@ -41,7 +41,7 @@ export default function AppUnidades() {
     id: `unit_matriz_${String(companyId || 'default').slice(0, 8)}`,
     company_id: companyId,
     name: company?.name ? `${company.name} — Matriz` : 'Unidade Matriz — Centro',
-    address: company?.address || 'Av. Paulista, 1000 — Bela Vista, São Paulo - SP',
+    address: company?.address || '',
     phone: company?.phone || '(11) 99999-0000',
     whatsapp: company?.whatsapp || company?.phone || '(11) 99999-0000',
     active: true,
@@ -117,7 +117,7 @@ export default function AppUnidades() {
     setEditing(u);
     setForm({
       name: u.name || '',
-      address: u.address || 'Av. Paulista, 1000 — Bela Vista, São Paulo - SP',
+      address: u.address || '',
       phone: u.phone || '(11) 99999-0000',
       whatsapp: u.whatsapp || u.phone || '(11) 99999-0000',
       active: u.active !== false,
@@ -227,7 +227,7 @@ export default function AppUnidades() {
             </div>
             <div data-testid="units-grid" className="grid md:grid-cols-2 lg:grid-cols-3 gap-5">
               {units.map(u => {
-                const displayAddress = u.address || 'Av. Paulista, 1000 — Bela Vista, São Paulo - SP';
+                const displayAddress = u.address?.trim() || 'Endereço não cadastrado';
                 const displayPhone = u.phone || '(11) 99999-0000';
                 return (
                   <div
@@ -377,7 +377,7 @@ export default function AppUnidades() {
                 <div className="flex items-start justify-between gap-4 pt-2 border-t border-white/8">
                   <span className="text-xs text-white/55">Endereço</span>
                   <span className="text-xs text-white text-right">
-                    {viewingUnit.address || 'Av. Paulista, 1000 — Bela Vista, São Paulo - SP'}
+                    {viewingUnit.address?.trim() || 'Endereço não cadastrado'}
                   </span>
                 </div>
                 <div className="flex items-center justify-between">

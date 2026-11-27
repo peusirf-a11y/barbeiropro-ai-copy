@@ -1,7 +1,7 @@
 // Funções de Backend O CORTE
 // Processa chamadas de funções de negócio de forma 100% autônoma.
 
-import entities, { Plan, CustomerPlan, CustomerSubscription, Company, BarberCredential, Customer, Appointment, FinancialEntry, Service, Commission, Review, TeamMember, Professional, Unit } from './entities';
+import entities, { Plan, CustomerPlan, CustomerSubscription, Company, BarberCredential, Customer, Appointment, FinancialEntry, Service, Commission, Review, TeamMember, Professional, Unit, BlockedTime, WhatsAppMessage } from './entities';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
 import { calculateSubscriptionPrice } from '@/lib/planPricing';
 import {
@@ -10,11 +10,32 @@ import {
   toBrasiliaDateParts,
 } from '@/lib/businessHours';
 import {
+  appointmentConflict,
+  blockedConflict,
+} from '@/lib/scheduling';
+import {
+  hasCashCap,
+  canAccessUnit,
+  CROSS_UNIT_ROLES,
+} from '@/lib/cashPermissions';
+import {
   standardizeBarberPhotoCanvas,
   getBarberStudioStandardizationPrompt,
   buildProfessionalBioTemplates,
 } from '@/lib/barberPhotoStudio';
 import { hasFeature } from '@/lib/featureGate';
+import {
+  CAMPAIGN_KEYS,
+  CAMPAIGN_TO_MSG_TYPE,
+  CAMPAIGN_TO_LOG_KEY,
+  mergeCampaignsConfig,
+  renderTemplate as renderLifecycleTemplate,
+  isInCooldown,
+  pickCampaignForCustomer,
+} from '@/lib/lifecycleCampaigns';
+import { computeLifecycleStatus, getCrmSettings } from '@/lib/customerLifecycle';
+import { isRealCustomer, getFirstName, resolveBookingUrl } from '@/lib/aiGrowthEngine';
+import { normalizeWhatsAppNumber } from '@/lib/whatsappCompose';
 
 export async function resolveCompanyId(payload = {}) {
   if (payload?.company_id) {
@@ -200,6 +221,617 @@ async function verifyFunctionRbac(functionName) {
   }
 
   return { allowed: true };
+}
+
+const VALID_CONSENT_TYPES = new Set([
+  'whatsapp_marketing',
+  'email_marketing',
+  'automated_reminders',
+  'post_service_review',
+  'ai_recommendations',
+  'data_processing_general',
+]);
+
+const WHATSAPP_MARKETING_CONSENT_ALIASES = new Set([
+  'whatsapp_marketing',
+  'marketing_whatsapp',
+  'marketing',
+]);
+
+function normalizeConsentType(consentType) {
+  const raw = String(consentType || '').trim().toLowerCase();
+  if (WHATSAPP_MARKETING_CONSENT_ALIASES.has(raw)) {
+    return 'whatsapp_marketing';
+  }
+  return raw;
+}
+
+function getConsentRecordTimestamp(row) {
+  const raw = row?.updated_at || row?.revoked_at || row?.granted_at || row?.created_at || row?.created_date;
+  const ms = raw ? new Date(raw).getTime() : 0;
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
+let _cachedClientIp = { value: null, fetchedAt: 0 };
+
+async function resolveClientIp(payload = {}) {
+  if (payload?.ip_address && String(payload.ip_address).trim()) {
+    return String(payload.ip_address).trim();
+  }
+  const now = Date.now();
+  if (_cachedClientIp.fetchedAt > 0 && now - _cachedClientIp.fetchedAt < 5 * 60 * 1000) {
+    return _cachedClientIp.value;
+  }
+  if (typeof fetch !== 'undefined' && typeof window !== 'undefined') {
+    try {
+      const res = await fetch('/api/client-ip', { method: 'GET', cache: 'no-store' });
+      if (res.ok) {
+        const json = await res.json().catch(() => null);
+        const ip = json?.ip ? String(json.ip).trim() : null;
+        _cachedClientIp = { value: ip, fetchedAt: now };
+        return ip;
+      }
+    } catch (_) {}
+  }
+  return null;
+}
+
+async function resolveAuditContext(payload = {}, companyId = null) {
+  let email = '';
+  let isSuperAdmin = false;
+  let role = null;
+  let professionalId = null;
+  let unitIds = [];
+  let cashPermissions = null;
+  let accessToken = '';
+
+  if (isSupabaseConfigured && supabase) {
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const session = sessionData?.session;
+      const user = session?.user;
+      if (session?.access_token) accessToken = session.access_token;
+      if (user?.email) {
+        email = String(user.email).trim().toLowerCase();
+        isSuperAdmin =
+          user.app_metadata?.role === 'superadmin' ||
+          user.user_metadata?.role === 'superadmin' ||
+          Boolean(user.app_metadata?.is_super_admin);
+      }
+    } catch (_) {}
+  }
+
+  if (!email && typeof window !== 'undefined') {
+    try {
+      const rawUser = localStorage.getItem('admin_logged_user');
+      if (rawUser) {
+        const parsed = JSON.parse(rawUser);
+        if (parsed?.email) email = String(parsed.email).trim().toLowerCase();
+        if (parsed?.role && !role) role = String(parsed.role).trim().toLowerCase();
+        if (parsed?.is_super_admin || parsed?.app_metadata?.role === 'superadmin') {
+          isSuperAdmin = true;
+        }
+      }
+      if (!email) {
+        const storedEmail = localStorage.getItem('barberpass_auth_email');
+        if (storedEmail) email = String(storedEmail).trim().toLowerCase();
+      }
+    } catch (_) {}
+  }
+
+  if (!email && payload?.actor_email) {
+    email = String(payload.actor_email).trim().toLowerCase();
+  }
+
+  if (email && !isSuperAdmin) {
+    try {
+      const teamCriteria = companyId ? { company_id: companyId, email } : { email };
+      const members = await TeamMember.filter(teamCriteria, '-created_at', 5);
+      const matchedMember = (members || []).find(
+        (m) => String(m.email || '').trim().toLowerCase() === email && m.active !== false
+      );
+      if (matchedMember) {
+        role = String(matchedMember.role || 'admin').trim().toLowerCase();
+        professionalId = matchedMember.professional_id || null;
+        unitIds = Array.isArray(matchedMember.unit_ids)
+          ? matchedMember.unit_ids.filter(Boolean).map(String)
+          : [];
+        cashPermissions = matchedMember.cash_permissions || null;
+      } else if (companyId) {
+        const comp = await Company.get(companyId).catch(() => null);
+        if (comp?.owner_email && String(comp.owner_email).trim().toLowerCase() === email) {
+          role = 'admin';
+        }
+      }
+
+      // Fallback seguro: se for barbeiro sem professional_id gravado no TeamMember, localiza pelo e-mail em Professional
+      if (role === 'barbeiro' && !professionalId && companyId) {
+        const pros = await Professional.filter({ company_id: companyId }, null, 200).catch(() => []);
+        const matchedPro = (pros || []).find(
+          (p) => p.email && String(p.email).trim().toLowerCase() === email
+        );
+        if (matchedPro?.id) {
+          professionalId = matchedPro.id;
+        }
+      }
+    } catch (_) {}
+  }
+
+  let actorType = 'system';
+  if (isSuperAdmin) {
+    actorType = 'super_admin';
+    role = role || 'super_admin';
+  } else if (payload?.customer_token && !email) {
+    actorType = 'customer';
+  } else if (role) {
+    actorType = role;
+  } else if (email) {
+    actorType = 'admin';
+    role = 'admin';
+  }
+
+  const normalizedRole = role || (isSuperAdmin ? 'super_admin' : null);
+  const ipAddress = await resolveClientIp(payload);
+
+  return {
+    email: email || (payload?.customer_token ? 'titular' : 'sistema'),
+    actor_type: actorType,
+    role: normalizedRole,
+    is_super_admin: isSuperAdmin,
+    is_cross_unit: isSuperAdmin || CROSS_UNIT_ROLES.includes(normalizedRole),
+    professional_id: professionalId,
+    unit_ids: unitIds,
+    cash_permissions: cashPermissions,
+    ip_address: ipAddress,
+    access_token: accessToken,
+  };
+}
+
+function maskCpfValue(cpf) {
+  const digits = String(cpf || '').replace(/\D/g, '');
+  if (!digits) return null;
+  if (digits.length === 11) {
+    return `***.${digits.slice(3, 6)}.${digits.slice(6, 9)}-**`;
+  }
+  return '***';
+}
+
+function sanitizeInputText(val, maxLen = 500) {
+  if (val == null) return '';
+  return String(val)
+    .replace(/<[^>]*>/g, '')
+    .trim()
+    .slice(0, maxLen);
+}
+
+async function resolveCompanyUnitContext(companyId) {
+  if (!companyId) return { activeUnits: [], isMultiUnit: false, primaryUnitId: null };
+  try {
+    const units = await Unit.filter({ company_id: companyId }, 'sort_order', 50);
+    const activeUnits = (units || []).filter(
+      (u) => (!u.company_id || String(u.company_id) === String(companyId)) && u.active !== false
+    );
+    const primaryUnit = activeUnits.find((u) => u.is_primary) || activeUnits[0] || null;
+    return {
+      activeUnits,
+      isMultiUnit: activeUnits.length > 1,
+      primaryUnitId: primaryUnit?.id ? String(primaryUnit.id) : null,
+    };
+  } catch (_) {
+    return { activeUnits: [], isMultiUnit: false, primaryUnitId: null };
+  }
+}
+
+/**
+ * Filtra registros por escopo de unidade e vínculo do membro (unit_ids) de forma segura:
+ * - Impede acesso a unidade fora de actor.unit_ids para perfis restritos (recepcao/barbeiro).
+ * - Em mono-unidade, preserva registros legados sem unit_id.
+ * - Em multi-unidade, registros sem unit_id tentam herdar do profissional (proUnitMap);
+ *   se ainda assim não houver vínculo, ficam restritos à unidade matriz (primaryUnitId)
+ *   para não misturar dados legados em filiais secundárias.
+ */
+function filterRecordsByUnitScope({
+  records = [],
+  actor,
+  requestedUnitId = null,
+  unitContext = { isMultiUnit: false, primaryUnitId: null },
+  proUnitMap = new Map(),
+  getUnitId = (r) => r?.unit_id,
+  getProfessionalId = (r) => r?.professional_id,
+}) {
+  const reqUnit = requestedUnitId ? String(requestedUnitId).trim() : null;
+  const restrictedUnits =
+    !actor?.is_cross_unit && Array.isArray(actor?.unit_ids) && actor.unit_ids.length > 0
+      ? new Set(actor.unit_ids.map(String))
+      : null;
+
+  if (reqUnit && restrictedUnits && !restrictedUnits.has(reqUnit)) {
+    return { forbidden: true, records: [] };
+  }
+
+  const matchesSingleUnit = (rec, targetUnitId) => {
+    const recUnitId = getUnitId(rec) ? String(getUnitId(rec)) : null;
+    if (recUnitId) return recUnitId === targetUnitId;
+
+    // Registro legado sem unit_id:
+    if (!unitContext?.isMultiUnit) return true;
+
+    const proId = getProfessionalId(rec) ? String(getProfessionalId(rec)) : null;
+    const pUnits = proId ? proUnitMap.get(proId) || [] : [];
+    if (pUnits.length > 0) {
+      return pUnits.includes(targetUnitId);
+    }
+
+    // Sem unit_id e sem vínculo explícito do profissional: vincula apenas à unidade matriz (primary)
+    return Boolean(unitContext.primaryUnitId && targetUnitId === unitContext.primaryUnitId);
+  };
+
+  let scoped = records;
+
+  if (reqUnit) {
+    scoped = scoped.filter((rec) => matchesSingleUnit(rec, reqUnit));
+  } else if (restrictedUnits) {
+    scoped = scoped.filter((rec) => {
+      const recUnitId = getUnitId(rec) ? String(getUnitId(rec)) : null;
+      if (recUnitId) return restrictedUnits.has(recUnitId);
+      if (!unitContext?.isMultiUnit) return true;
+      const proId = getProfessionalId(rec) ? String(getProfessionalId(rec)) : null;
+      const pUnits = proId ? proUnitMap.get(proId) || [] : [];
+      if (pUnits.length > 0) {
+        return pUnits.some((u) => restrictedUnits.has(u));
+      }
+      return Boolean(unitContext.primaryUnitId && restrictedUnits.has(unitContext.primaryUnitId));
+    });
+  }
+
+  return { forbidden: false, records: scoped };
+}
+
+const NON_OCCUPYING_APPT_STATUSES = new Set([
+  'cancelado',
+  'faltou',
+  'cancelled',
+  'rejeitado',
+  'failed',
+  'expired',
+]);
+
+/**
+ * Validação central server-side de conflitos de agenda e bloqueios pontuais/recorrentes
+ * (fuso oficial de Brasília via src/lib/scheduling.js).
+ */
+async function validateAppointmentSlot({
+  companyId,
+  professionalId,
+  serviceId = null,
+  scheduledAt = null,
+  date = null,
+  time = null,
+  customDurationMinutes = null,
+  durationMinutes = null,
+  unitId = null,
+  excludeAppointmentId = null,
+  status = 'agendado',
+}) {
+  const normalizedStatus = String(status || 'agendado').trim().toLowerCase();
+  if (NON_OCCUPYING_APPT_STATUSES.has(normalizedStatus)) {
+    return { valid: true };
+  }
+
+  const dateTime =
+    scheduledAt ||
+    (date ? `${String(date).slice(0, 10)}T${String(time || '09:00').slice(0, 5)}:00-03:00` : null);
+
+  if (!companyId || !professionalId || !dateTime) {
+    return { valid: true };
+  }
+
+  const [companyAppts, companyBlocks, companyServices] = await Promise.all([
+    Appointment.filter({ company_id: companyId }, '-scheduled_at', 1000).catch(() => []),
+    BlockedTime.filter({ company_id: companyId }, '-start_time', 500).catch(() => []),
+    Service.filter({ company_id: companyId }, null, 500).catch(() => []),
+  ]);
+
+  const serviceDurMap = new Map(
+    (companyServices || []).map((s) => [String(s.id), Math.max(5, Number(s.duration_minutes) || 30)])
+  );
+
+  const durationMin = Math.max(
+    5,
+    Number(customDurationMinutes || durationMinutes) ||
+      (serviceId ? serviceDurMap.get(String(serviceId)) : 0) ||
+      30
+  );
+
+  const normalizedBlocks = (companyBlocks || []).filter(
+    (b) => !b.company_id || String(b.company_id) === String(companyId)
+  );
+
+  if (
+    blockedConflict({
+      professionalId,
+      dateTime,
+      durationMin,
+      blocks: normalizedBlocks,
+      unitId,
+    })
+  ) {
+    return {
+      valid: false,
+      status: 409,
+      error: 'SLOT_BLOCKED',
+      message: 'Horário bloqueado (almoço, folga ou evento). Escolha outro horário.',
+    };
+  }
+
+  const normalizedAppts = (companyAppts || [])
+    .filter((a) => !a.company_id || String(a.company_id) === String(companyId))
+    .map((a) => ({
+      ...a,
+      __duration:
+        Number(a.custom_duration_minutes || a.duration_minutes) ||
+        (a.service_id ? serviceDurMap.get(String(a.service_id)) : 0) ||
+        30,
+    }));
+
+  if (
+    appointmentConflict({
+      professionalId,
+      dateTime,
+      durationMin,
+      appointments: normalizedAppts,
+      excludeId: excludeAppointmentId,
+    })
+  ) {
+    return {
+      valid: false,
+      status: 409,
+      error: 'SLOT_CONFLICT',
+      message: 'Conflito de horário: este profissional já possui outro agendamento neste intervalo.',
+    };
+  }
+
+  return { valid: true, durationMin };
+}
+
+const WA_DELIVERED_STATUSES = new Set(['sent', 'simulated', 'enviado', 'simulado']);
+const DEFAULT_WA_CONFIRMATION_TPL =
+  'Olá, {nome}! Seu horário na {barbearia} foi confirmado para {data} às {hora}. Te esperamos! 💈';
+
+function isValidWhatsAppPhoneForAutomation(raw) {
+  const clean = normalizeWhatsAppNumber(raw);
+  if (!clean || clean.length < 12 || clean.length > 15) return false;
+  const localPart = clean.slice(-8);
+  if (/^(\d)\1+$/.test(localPart)) return false;
+  return true;
+}
+
+function formatBrasiliaDateTimeForMessage(rawScheduledAt, fallbackDate = '', fallbackTime = '') {
+  const dt = rawScheduledAt ? new Date(rawScheduledAt) : null;
+  if (dt && !Number.isNaN(dt.getTime())) {
+    const dateParts = new Intl.DateTimeFormat('pt-BR', {
+      timeZone: 'America/Sao_Paulo',
+      day: '2-digit',
+      month: 'long',
+    }).formatToParts(dt);
+    const day = dateParts.find((p) => p.type === 'day')?.value || '';
+    const month = dateParts.find((p) => p.type === 'month')?.value || '';
+
+    const timeParts = new Intl.DateTimeFormat('pt-BR', {
+      timeZone: 'America/Sao_Paulo',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(dt);
+    const hh = timeParts.find((p) => p.type === 'hour')?.value || '00';
+    const mm = timeParts.find((p) => p.type === 'minute')?.value || '00';
+
+    return {
+      dateLabel: day && month ? `${day} de ${month}` : String(fallbackDate || '').slice(0, 10),
+      timeLabel: `${hh}:${mm}`,
+    };
+  }
+  return {
+    dateLabel: String(fallbackDate || '').slice(0, 10) || 'em breve',
+    timeLabel: String(fallbackTime || '').slice(0, 5),
+  };
+}
+
+function interpolateWhatsAppMessage(template, vars = {}) {
+  let out = String(template || '');
+  if (!out) return '';
+  out = out.replace(/\[\[([\s\S]*?)\]\]/g, (_match, inner) => {
+    const keys = [...inner.matchAll(/\{\{?(\w+)\}?\}/g)].map((m) => m[1]);
+    if (keys.length === 0) return inner;
+    const allPresent = keys.every((k) => Boolean(String(vars?.[k] ?? '').trim()));
+    return allPresent ? inner : '';
+  });
+  for (const [k, v] of Object.entries(vars || {})) {
+    const strVal = String(v ?? '');
+    out = out.replaceAll(`{{${k}}}`, strVal).replaceAll(`{${k}}`, strVal);
+  }
+  return out.replace(/\s{2,}/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+async function sendAndPersistWhatsApp({
+  companyId,
+  unitId = null,
+  customerId = null,
+  customerName = null,
+  appointmentId = null,
+  phone,
+  message,
+  type = 'confirmacao',
+  idempotencyKey = null,
+  customInstance = null,
+}) {
+  if (!isValidWhatsAppPhoneForAutomation(phone)) {
+    return { ok: false, skipped: true, reason: 'INVALID_PHONE', status: 'skipped' };
+  }
+  const cleanPhone = normalizeWhatsAppNumber(phone);
+  const safeMessage = String(message || '').trim().slice(0, 4000);
+  if (!safeMessage) {
+    return { ok: false, skipped: true, reason: 'EMPTY_MESSAGE', status: 'skipped' };
+  }
+
+  // Checagem de idempotência para evitar envios duplicados
+  if (companyId && (idempotencyKey || (appointmentId && type))) {
+    try {
+      const existingRows = await WhatsAppMessage.filter({ company_id: companyId }, '-sent_at', 300);
+      const alreadySent = (existingRows || []).some((m) => {
+        if (!WA_DELIVERED_STATUSES.has(String(m.status || '').toLowerCase())) return false;
+        if (idempotencyKey && m.idempotency_key && String(m.idempotency_key) === String(idempotencyKey)) {
+          return true;
+        }
+        if (appointmentId && type && String(m.appointment_id || '') === String(appointmentId) && m.type === type) {
+          return true;
+        }
+        return false;
+      });
+      if (alreadySent) {
+        return { ok: true, skipped: true, reason: 'ALREADY_SENT', status: 'skipped' };
+      }
+    } catch (_) {}
+  }
+
+  let status = 'failed';
+  let simulated = false;
+  let errorMessage = null;
+  let providerResponse = null;
+
+  try {
+    const res = await fetch('/api/whatsapp/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        company_id: companyId,
+        phone: cleanPhone,
+        message: safeMessage,
+        instance: customInstance || undefined,
+      }),
+    });
+    const json = await res.json().catch(() => ({}));
+    providerResponse = json;
+    if (json?.simulated) {
+      status = 'simulated';
+      simulated = true;
+    } else if (res.ok && json?.success) {
+      status = 'sent';
+    } else {
+      status = 'failed';
+      errorMessage = String(json?.error || `Erro HTTP ${res.status} no envio via Evolution API`);
+    }
+  } catch (err) {
+    status = 'failed';
+    errorMessage = err?.message || 'Instância Evolution API inacessível';
+  }
+
+  const nowIso = new Date().toISOString();
+  let savedRecord = null;
+  try {
+    savedRecord = await WhatsAppMessage.create({
+      company_id: companyId || null,
+      unit_id: unitId || null,
+      customer_id: customerId || null,
+      customer_name: customerName || null,
+      appointment_id: appointmentId || null,
+      phone: cleanPhone,
+      type,
+      message_text: safeMessage,
+      status,
+      error_message: errorMessage ? errorMessage.slice(0, 500) : null,
+      idempotency_key: idempotencyKey || null,
+      provider: simulated ? 'simulated' : 'evolution',
+      sent_at: nowIso,
+      created_at: nowIso,
+    });
+  } catch (persistErr) {
+    console.warn('[WhatsApp] Aviso ao gravar histórico WhatsAppMessage:', persistErr?.message);
+  }
+
+  return {
+    ok: status === 'sent' || status === 'simulated',
+    success: status === 'sent' || status === 'simulated',
+    status,
+    simulated,
+    error: errorMessage,
+    response: providerResponse,
+    record: savedRecord,
+  };
+}
+
+async function triggerTransactionalAppointmentConfirmation({ companyId, appointment }) {
+  try {
+    if (!companyId || !appointment) return { skipped: true, reason: 'MISSING_DATA' };
+    const st = String(appointment.status || '').trim().toLowerCase();
+    if (['cancelado', 'cancelled', 'faltou', 'pending_payment'].includes(st)) {
+      return { skipped: true, reason: `STATUS_${st.toUpperCase()}` };
+    }
+
+    const company = await Company.get(companyId).catch(() => null);
+    if (!company) return { skipped: true, reason: 'COMPANY_NOT_FOUND' };
+
+    const settings = company.whatsapp_settings || {};
+    if (settings.enabled === false || settings.send_confirmation === false) {
+      return { skipped: true, reason: 'CONFIRMATION_DISABLED' };
+    }
+
+    let phone = appointment.customer_phone || appointment.client_phone || '';
+    let customerName = appointment.customer_name || appointment.client_name || 'Cliente';
+
+    if (!isValidWhatsAppPhoneForAutomation(phone) && appointment.customer_id) {
+      const cust = await Customer.get(appointment.customer_id).catch(() => null);
+      if (cust?.phone) phone = cust.phone;
+      if (cust?.name && (!customerName || customerName === 'Cliente')) {
+        customerName = cust.name;
+      }
+    }
+
+    if (!isValidWhatsAppPhoneForAutomation(phone)) {
+      return { skipped: true, reason: 'NO_VALID_PHONE' };
+    }
+
+    const { dateLabel, timeLabel } = formatBrasiliaDateTimeForMessage(
+      appointment.scheduled_at,
+      appointment.date,
+      appointment.time
+    );
+    const firstName = getFirstName(customerName);
+    const bookingLink = resolveBookingUrl(company) || (typeof window !== 'undefined' ? window.location.origin : 'https://ocorte.app');
+
+    const tpl = settings.msg_confirmation || DEFAULT_WA_CONFIRMATION_TPL;
+    const message = interpolateWhatsAppMessage(tpl, {
+      nome: firstName,
+      nome_completo: customerName,
+      barbearia: company.name || 'Barbearia',
+      servico: appointment.service_name || 'Serviço',
+      profissional: appointment.professional_name || 'Profissional',
+      data: dateLabel,
+      hora: timeLabel,
+      link_agendamento: bookingLink,
+      first_name: firstName,
+      company_name: company.name || 'Barbearia',
+      service_name: appointment.service_name || 'Serviço',
+      professional_name: appointment.professional_name || 'Profissional',
+      date: dateLabel,
+      time: timeLabel,
+    });
+
+    return await sendAndPersistWhatsApp({
+      companyId,
+      unitId: appointment.unit_id || null,
+      customerId: appointment.customer_id || null,
+      customerName,
+      appointmentId: appointment.id || null,
+      phone,
+      message,
+      type: 'confirmacao',
+      idempotencyKey: appointment.id ? `confirm:${appointment.id}` : null,
+    });
+  } catch (err) {
+    console.warn('[WhatsApp] Falha não-bloqueante ao confirmar agendamento:', err?.message);
+    return { ok: false, status: 'failed', error: err?.message };
+  }
 }
 
 async function resolveCompanyAndPlan(companyId) {
@@ -1121,28 +1753,83 @@ export async function invokeFunction(functionName, payload = {}) {
 
       case 'listAppointments': {
         const companyId = await resolveCompanyId(payload);
-        const items = await Appointment.list('-created_at', 1000);
-        let companyAppts = items.filter(a => a.company_id === companyId);
+        const limit = Math.min(Math.max(1, Number(payload?.limit) || 1000), 2000);
+        const [items, actor, unitContext, pros] = await Promise.all([
+          Appointment.filter({ company_id: companyId }, '-scheduled_at', limit),
+          resolveAuditContext(payload, companyId),
+          resolveCompanyUnitContext(companyId),
+          Professional.filter({ company_id: companyId }, null, 200).catch(() => []),
+        ]);
+
+        let companyAppts = (items || []).filter((a) => String(a.company_id) === String(companyId));
+
+        // Escopo por perfil: barbeiro vê estritamente apenas os próprios agendamentos (fail-closed)
+        if (actor.role === 'barbeiro') {
+          if (!actor.professional_id) {
+            return { data: { success: true, appointments: [], total: 0 } };
+          }
+          companyAppts = companyAppts.filter(
+            (a) => String(a.professional_id) === String(actor.professional_id)
+          );
+        } else if (payload.professional_id) {
+          const targetProId = String(payload.professional_id);
+          companyAppts = companyAppts.filter((a) => String(a.professional_id) === targetProId);
+        }
+
+        // Escopo multi-unidade + restrição de unit_ids do membro
+        const proUnitMap = new Map(
+          (pros || []).map((p) => [
+            String(p.id),
+            Array.isArray(p.unit_ids) ? p.unit_ids.filter(Boolean).map(String) : [],
+          ])
+        );
+        const requestedUnitId = payload?.active_unit_id || payload?.unit_id || null;
+        const unitScoped = filterRecordsByUnitScope({
+          records: companyAppts,
+          actor,
+          requestedUnitId,
+          unitContext,
+          proUnitMap,
+          getUnitId: (a) => a.unit_id,
+          getProfessionalId: (a) => a.professional_id,
+        });
+        if (unitScoped.forbidden) {
+          return {
+            status: 403,
+            data: { success: false, error: 'FORBIDDEN_UNIT', appointments: [], total: 0 },
+          };
+        }
+        companyAppts = unitScoped.records;
 
         if (payload.status) {
-          const targetStatus = String(payload.status).trim().toLowerCase();
-          companyAppts = companyAppts.filter(
-            a => String(a.status || '').trim().toLowerCase() === targetStatus
+          const allowedStatuses = Array.isArray(payload.status)
+            ? new Set(payload.status.map((s) => String(s).trim().toLowerCase()))
+            : new Set([String(payload.status).trim().toLowerCase()]);
+          companyAppts = companyAppts.filter((a) =>
+            allowedStatuses.has(String(a.status || '').trim().toLowerCase())
           );
         }
 
         if (payload.from) {
-          const fromDateStr = String(payload.from).slice(0, 10);
-          companyAppts = companyAppts.filter(a => {
-            const dStr = String(a.date || a.scheduled_at || '').slice(0, 10);
+          const fromDateStr = toBrasiliaDateParts(payload.from).dateStr || String(payload.from).slice(0, 10);
+          companyAppts = companyAppts.filter((a) => {
+            const rawDate = a.scheduled_at || a.date;
+            if (!rawDate) return true;
+            const dStr = a.scheduled_at
+              ? toBrasiliaDateParts(a.scheduled_at).dateStr
+              : String(a.date).slice(0, 10);
             return !dStr || dStr >= fromDateStr;
           });
         }
 
         if (payload.to) {
-          const toDateStr = String(payload.to).slice(0, 10);
-          companyAppts = companyAppts.filter(a => {
-            const dStr = String(a.date || a.scheduled_at || '').slice(0, 10);
+          const toDateStr = toBrasiliaDateParts(payload.to).dateStr || String(payload.to).slice(0, 10);
+          companyAppts = companyAppts.filter((a) => {
+            const rawDate = a.scheduled_at || a.date;
+            if (!rawDate) return true;
+            const dStr = a.scheduled_at
+              ? toBrasiliaDateParts(a.scheduled_at).dateStr
+              : String(a.date).slice(0, 10);
             return !dStr || dStr <= toDateStr;
           });
         }
@@ -1150,7 +1837,7 @@ export async function invokeFunction(functionName, payload = {}) {
         return {
           data: {
             success: true,
-            appointments: companyAppts,
+            appointments: companyAppts.slice(0, limit),
             total: companyAppts.length,
           },
         };
@@ -1264,13 +1951,92 @@ export async function invokeFunction(functionName, payload = {}) {
             data: { ...featCheck.response.data, commissions: [], total: 0 },
           };
         }
-        const items = await Commission.list('-created_at', 500);
-        const companyComms = items.filter(c => c.company_id === companyId);
+        const limit = Math.min(Math.max(1, Number(payload?.limit) || 1000), 2000);
+        const [items, actor, unitContext, pros] = await Promise.all([
+          Commission.filter({ company_id: companyId }, '-created_at', limit),
+          resolveAuditContext(payload, companyId),
+          resolveCompanyUnitContext(companyId),
+          Professional.filter({ company_id: companyId }, null, 200).catch(() => []),
+        ]);
+
+        let companyComms = (items || []).filter((c) => String(c.company_id) === String(companyId));
+
+        // Recepção não possui acesso ao módulo de comissões
+        if (actor.role === 'recepcao') {
+          return {
+            status: 403,
+            data: { success: false, error: 'FORBIDDEN_ROLE', commissions: [], total: 0 },
+          };
+        }
+
+        // Barbeiro vê estritamente suas próprias comissões (fail-closed)
+        if (actor.role === 'barbeiro') {
+          if (!actor.professional_id) {
+            return { data: { success: true, commissions: [], total: 0 } };
+          }
+          companyComms = companyComms.filter(
+            (c) => String(c.professional_id) === String(actor.professional_id)
+          );
+        } else if (payload?.professional_id) {
+          const targetProId = String(payload.professional_id);
+          companyComms = companyComms.filter((c) => String(c.professional_id) === targetProId);
+        }
+
+        const proUnitMap = new Map(
+          (pros || []).map((p) => [
+            String(p.id),
+            Array.isArray(p.unit_ids) ? p.unit_ids.filter(Boolean).map(String) : [],
+          ])
+        );
+        const activeUnitId = payload?.active_unit_id || payload?.unit_id || null;
+        const unitScoped = filterRecordsByUnitScope({
+          records: companyComms,
+          actor,
+          requestedUnitId: activeUnitId,
+          unitContext,
+          proUnitMap,
+          getUnitId: (c) => c.unit_id,
+          getProfessionalId: (c) => c.professional_id,
+        });
+        if (unitScoped.forbidden) {
+          return {
+            status: 403,
+            data: { success: false, error: 'FORBIDDEN_UNIT', commissions: [], total: 0 },
+          };
+        }
+        companyComms = unitScoped.records;
+
+        if (payload?.status) {
+          const targetStatus = String(payload.status).trim().toLowerCase();
+          companyComms = companyComms.filter(
+            (c) => String(c.status || '').trim().toLowerCase() === targetStatus
+          );
+        }
+
+        if (payload?.from) {
+          const fromDateStr = toBrasiliaDateParts(payload.from).dateStr || String(payload.from).slice(0, 10);
+          companyComms = companyComms.filter((c) => {
+            const raw = c.earned_at || c.created_at || c.created_date;
+            if (!raw) return true;
+            const dStr = toBrasiliaDateParts(raw).dateStr || String(raw).slice(0, 10);
+            return !dStr || dStr >= fromDateStr;
+          });
+        }
+
+        if (payload?.to) {
+          const toDateStr = toBrasiliaDateParts(payload.to).dateStr || String(payload.to).slice(0, 10);
+          companyComms = companyComms.filter((c) => {
+            const raw = c.earned_at || c.created_at || c.created_date;
+            if (!raw) return true;
+            const dStr = toBrasiliaDateParts(raw).dateStr || String(raw).slice(0, 10);
+            return !dStr || dStr <= toDateStr;
+          });
+        }
 
         return {
           data: {
             success: true,
-            commissions: companyComms,
+            commissions: companyComms.slice(0, limit),
             total: companyComms.length,
           },
         };
@@ -1510,15 +2276,27 @@ export async function invokeFunction(functionName, payload = {}) {
 
       case 'listFinancialEntries': {
         const companyId = await resolveCompanyId(payload);
-        const items = await FinancialEntry.list('-date', 1000);
-        let companyFin = items.filter(f => f.company_id === companyId);
+        const [actor, unitContext, items] = await Promise.all([
+          resolveAuditContext(payload, companyId),
+          resolveCompanyUnitContext(companyId),
+          FinancialEntry.filter({ company_id: companyId }, '-date', 1000),
+        ]);
+
+        if (actor.role === 'barbeiro') {
+          return {
+            status: 403,
+            data: { success: false, error: 'FORBIDDEN_ROLE', entries: [], total: 0 },
+          };
+        }
+
+        let companyFin = (items || []).filter((f) => String(f.company_id) === String(companyId));
 
         // Sincroniza automaticamente agendamentos concluídos que ainda não geraram lançamento financeiro
         try {
-          const allAppts = await Appointment.list('-created_at', 1000);
-          const concludedAppts = allAppts.filter(
-            a =>
-              a.company_id === companyId &&
+          const allAppts = await Appointment.filter({ company_id: companyId }, '-created_at', 1000);
+          const concludedAppts = (allAppts || []).filter(
+            (a) =>
+              String(a.company_id) === String(companyId) &&
               String(a.status || '').trim().toLowerCase() === 'concluido' &&
               Number(a.price || 0) > 0
           );
@@ -1563,6 +2341,24 @@ export async function invokeFunction(functionName, payload = {}) {
         } catch (syncErr) {
           console.warn('[listFinancialEntries] Aviso ao sincronizar agendamentos concluídos:', syncErr);
         }
+
+        // Escopo por unidade e unit_ids do membro
+        const requestedUnitId = payload?.active_unit_id || payload?.unit_id || null;
+        const unitScoped = filterRecordsByUnitScope({
+          records: companyFin,
+          actor,
+          requestedUnitId,
+          unitContext,
+          getUnitId: (f) => f.unit_id,
+          getProfessionalId: (f) => f.professional_id,
+        });
+        if (unitScoped.forbidden) {
+          return {
+            status: 403,
+            data: { success: false, error: 'FORBIDDEN_UNIT', entries: [], total: 0 },
+          };
+        }
+        companyFin = unitScoped.records;
 
         // Filtro de período ('this_month' | 'last_month' | 'all')
         const period = payload.period;
@@ -4747,19 +5543,36 @@ export async function invokeFunction(functionName, payload = {}) {
       case 'createPublicAppointment': {
         const companyId = payload.company_id || (await resolveCompanyId(payload));
         const apptId = payload.id || crypto.randomUUID();
-        const dateVal = payload.date || (payload.scheduled_at ? payload.scheduled_at.split('T')[0] : new Date().toISOString().split('T')[0]);
-        const timeVal = payload.time || (payload.scheduled_at && payload.scheduled_at.includes('T') ? payload.scheduled_at.split('T')[1].slice(0, 5) : '09:00');
-        const scheduledIso = payload.scheduled_at || `${dateVal}T${timeVal}:00-03:00`;
+        const targetUnitId = payload.unit_id || payload.active_unit_id || null;
+        const brParts = payload.scheduled_at
+          ? toBrasiliaDateParts(payload.scheduled_at)
+          : toBrasiliaDateParts(payload.date || new Date(), payload.time || '09:00');
+        const dateVal = payload.date || brParts.dateStr || new Date().toISOString().split('T')[0];
+        const timeVal = payload.time || brParts.timeFormatted || '09:00';
+        const scheduledIso = payload.scheduled_at || brParts.isoBrasilia || `${dateVal}T${timeVal}:00-03:00`;
 
-        // Validação Server-side / Regras de Dias Permitidos do Plano
-        const isSubscriptionBooking = Boolean(
-          payload.subscription_id ||
-            payload.use_subscription ||
-            payload.payment_method === 'subscription'
+        // Validação cross-tenant de serviço / unidade quando informados
+        let resolvedService = null;
+        if (payload.service_id) {
+          resolvedService = await Service.get(payload.service_id).catch(() => null);
+          if (resolvedService && resolvedService.company_id && String(resolvedService.company_id) !== String(companyId)) {
+            return { status: 400, data: { success: false, error: 'INVALID_SERVICE', message: 'Serviço inválido para esta barbearia.' } };
+          }
+        }
+        if (targetUnitId) {
+          const unitObj = await Unit.get(targetUnitId).catch(() => null);
+          if (unitObj && unitObj.company_id && String(unitObj.company_id) !== String(companyId)) {
+            return { status: 400, data: { success: false, error: 'INVALID_UNIT', message: 'Unidade inválida para esta barbearia.' } };
+          }
+        }
+
+        const serviceDuration = Math.max(
+          5,
+          Number(payload.custom_duration_minutes || payload.duration_minutes || resolvedService?.duration_minutes) || 30
         );
 
-        if (isSubscriptionBooking) {
-          // 1. Valida via endpoint backend /api/appointments/create (retorna HTTP 400 se dia não permitido)
+        // Validação server-side via endpoint HTTP /api/appointments/create (dias permitidos do plano + conflitos + bloqueios)
+        if (typeof fetch !== 'undefined' && typeof window !== 'undefined') {
           try {
             const backendRes = await fetch('/api/appointments/create', {
               method: 'POST',
@@ -4767,24 +5580,36 @@ export async function invokeFunction(functionName, payload = {}) {
               body: JSON.stringify({
                 ...payload,
                 company_id: companyId,
+                unit_id: targetUnitId,
+                duration_minutes: serviceDuration,
                 scheduled_at: scheduledIso,
                 date: dateVal,
                 time: timeVal,
               }),
             });
-            if (backendRes.status === 400) {
+            if (backendRes.status === 400 || backendRes.status === 409) {
               const errBody = await backendRes.json().catch(() => null);
               return {
+                status: backendRes.status,
                 data: {
                   success: false,
-                  status: 400,
-                  error: errBody?.error || 'O seu plano só permite agendamentos às terças e quartas-feiras.',
+                  status: backendRes.status,
+                  error: errBody?.error || (backendRes.status === 409 ? 'SLOT_CONFLICT' : 'INVALID_BOOKING'),
+                  message: errBody?.message || errBody?.error || 'Não foi possível confirmar este horário.',
                 },
               };
             }
           } catch (_) {}
+        }
 
-          // 2. Valida localmente com base na assinatura e no plano cadastrado
+        // Validação de Dias Permitidos do Plano
+        const isSubscriptionBooking = Boolean(
+          payload.subscription_id ||
+            payload.use_subscription ||
+            payload.payment_method === 'subscription'
+        );
+
+        if (isSubscriptionBooking) {
           const parsedDay = new Date(scheduledIso).getDay();
           const brasiliaDay = toBrasiliaDateParts(scheduledIso).dayOfWeek ?? parsedDay;
 
@@ -4819,6 +5644,7 @@ export async function invokeFunction(functionName, payload = {}) {
             !allowedWeekdays.includes(brasiliaDay)
           ) {
             return {
+              status: 400,
               data: {
                 success: false,
                 status: 400,
@@ -4831,15 +5657,51 @@ export async function invokeFunction(functionName, payload = {}) {
         let proId = payload.professional_id;
         let proName = payload.professional_name;
 
-        // Se professional_id for 'any' ou nulo, busca primeiro profissional ativo ou fallback para empresa
+        // Se professional_id for 'any' ou nulo, seleciona o primeiro profissional ativo da unidade/serviço LIVRE no horário
         if (!proId || proId === 'any') {
           try {
             const pros = await Professional.filter({ company_id: companyId });
-            const activePros = (pros || []).filter(p => (p.is_active ?? p.active ?? true) !== false);
+            const activePros = (pros || []).filter((p) => {
+              if ((p.is_active ?? p.active ?? true) === false) return false;
+              if (payload.service_id && Array.isArray(p.service_ids) && p.service_ids.length > 0 && !p.service_ids.includes(payload.service_id)) {
+                return false;
+              }
+              if (targetUnitId && Array.isArray(p.unit_ids) && p.unit_ids.length > 0 && !p.unit_ids.includes(targetUnitId)) {
+                return false;
+              }
+              return true;
+            });
+
             if (activePros.length > 0) {
-              const chosen = activePros.find(p => !p.service_ids?.length || p.service_ids.includes(payload.service_id)) || activePros[0];
-              proId = chosen.id;
-              proName = chosen.name;
+              let chosenFree = null;
+              for (const candidate of activePros) {
+                const slotCheck = await validateAppointmentSlot({
+                  companyId,
+                  professionalId: candidate.id,
+                  serviceId: payload.service_id,
+                  scheduledAt: scheduledIso,
+                  date: dateVal,
+                  time: timeVal,
+                  durationMinutes: serviceDuration,
+                  unitId: targetUnitId,
+                });
+                if (slotCheck.valid) {
+                  chosenFree = candidate;
+                  break;
+                }
+              }
+              if (!chosenFree) {
+                return {
+                  status: 409,
+                  data: {
+                    success: false,
+                    error: 'SLOT_CONFLICT',
+                    message: 'Nenhum profissional disponível neste horário. Escolha outro horário.',
+                  },
+                };
+              }
+              proId = chosenFree.id;
+              proName = chosenFree.name;
             } else {
               proId = companyId;
               proName = 'Barbearia';
@@ -4848,35 +5710,74 @@ export async function invokeFunction(functionName, payload = {}) {
             proId = companyId;
             proName = 'Barbearia';
           }
+        } else {
+          // Validação cross-tenant do profissional escolhido
+          const proObj = await Professional.get(proId).catch(() => null);
+          if (proObj && proObj.company_id && String(proObj.company_id) !== String(companyId)) {
+            return { status: 400, data: { success: false, error: 'INVALID_PROFESSIONAL', message: 'Profissional inválido para esta barbearia.' } };
+          }
+          if (proObj?.name && !proName) proName = proObj.name;
+
+          // Validação obrigatória de conflitos e bloqueios para o profissional específico
+          const slotCheck = await validateAppointmentSlot({
+            companyId,
+            professionalId: proId,
+            serviceId: payload.service_id,
+            scheduledAt: scheduledIso,
+            date: dateVal,
+            time: timeVal,
+            durationMinutes: serviceDuration,
+            unitId: targetUnitId,
+          });
+          if (!slotCheck.valid) {
+            return {
+              status: slotCheck.status || 409,
+              data: {
+                success: false,
+                error: slotCheck.error,
+                message: slotCheck.message,
+              },
+            };
+          }
         }
 
         // Bloqueia manipulação direta de status/pagamento pelo cliente público (confirmação online só via Asaas)
         const apptData = {
           id: apptId,
           company_id: companyId,
+          unit_id: targetUnitId,
           customer_id: payload.customer_id || null,
-          customer_name: payload.customer_name || 'Cliente',
-          customer_phone: payload.customer_phone || '',
-          customer_email: payload.customer_email || null,
+          customer_name: sanitizeInputText(payload.customer_name || 'Cliente', 120) || 'Cliente',
+          customer_phone: String(payload.customer_phone || '').trim().slice(0, 30),
+          customer_email: payload.customer_email ? String(payload.customer_email).trim().slice(0, 160) : null,
           service_id: payload.service_id || null,
-          service_name: payload.service_name || 'Serviço',
+          service_name: resolvedService?.name || sanitizeInputText(payload.service_name || 'Serviço', 120) || 'Serviço',
           professional_id: proId,
           professional_name: proName || 'Profissional',
           date: dateVal,
           time: timeVal,
           scheduled_at: scheduledIso,
-          price: Number(payload.price || 0),
+          duration_minutes: serviceDuration,
+          price: resolvedService?.price != null ? Number(resolvedService.price) : Number(payload.price || 0),
           status: 'agendado',
           payment_status: 'pending',
-          notes: payload.notes || '',
+          notes: sanitizeInputText(payload.notes || '', 500),
+          is_flexible_assignment: Boolean(payload.is_flexible_assignment),
         };
 
         const created = await Appointment.create(apptData);
+        const createdAppt = created || apptData;
+        // Disparo transacional não-bloqueante de confirmação via WhatsApp (Evolution API)
+        void triggerTransactionalAppointmentConfirmation({
+          companyId,
+          appointment: createdAppt,
+        }).catch(() => {});
+
         return {
           data: {
             success: true,
-            appointment_id: created?.id || apptId,
-            appointment: created || apptData,
+            appointment_id: createdAppt?.id || apptId,
+            appointment: createdAppt,
           },
         };
       }
@@ -4885,21 +5786,48 @@ export async function invokeFunction(functionName, payload = {}) {
         const companyId = payload.company_id || (await resolveCompanyId(payload));
         const action = payload.action || 'create';
         const data = payload.data || payload;
+        const actor = await resolveAuditContext(payload, companyId);
+        const targetUnitId = data.unit_id || payload.active_unit_id || null;
+
+        if (targetUnitId && !canAccessUnit(actor, targetUnitId)) {
+          return { status: 403, data: { success: false, error: 'FORBIDDEN_UNIT' } };
+        }
 
         if (action === 'create') {
           const created = await Customer.create({
             ...data,
             company_id: companyId,
+            ...(targetUnitId ? { unit_id: targetUnitId } : {}),
             status: data.status || 'active',
           });
           return { data: { success: true, customer: created } };
         }
         if (action === 'update' && (payload.id || data.id)) {
-          const updated = await Customer.update(payload.id || data.id, data);
+          const custId = payload.id || data.id;
+          const existing = await Customer.get(custId).catch(() => null);
+          if (!existing || (existing.company_id && String(existing.company_id) !== String(companyId))) {
+            return { status: 404, data: { success: false, error: 'NOT_FOUND' } };
+          }
+          if (existing.unit_id && !canAccessUnit(actor, existing.unit_id)) {
+            return { status: 403, data: { success: false, error: 'FORBIDDEN_UNIT' } };
+          }
+          const { company_id: _ignoreComp, ...safePatch } = data;
+          const updated = await Customer.update(custId, safePatch);
           return { data: { success: true, customer: updated } };
         }
         if (action === 'delete' && (payload.id || data.id)) {
-          await Customer.delete(payload.id || data.id);
+          if (actor.role === 'barbeiro') {
+            return { status: 403, data: { success: false, error: 'FORBIDDEN_ROLE' } };
+          }
+          const custId = payload.id || data.id;
+          const existing = await Customer.get(custId).catch(() => null);
+          if (!existing || (existing.company_id && String(existing.company_id) !== String(companyId))) {
+            return { status: 404, data: { success: false, error: 'NOT_FOUND' } };
+          }
+          if (existing.unit_id && !canAccessUnit(actor, existing.unit_id)) {
+            return { status: 403, data: { success: false, error: 'FORBIDDEN_UNIT' } };
+          }
+          await Customer.delete(custId);
           return { data: { success: true } };
         }
         return { data: { success: false, error: 'INVALID_ACTION' } };
@@ -4909,6 +5837,9 @@ export async function invokeFunction(functionName, payload = {}) {
         const companyId = payload.company_id || (await resolveCompanyId(payload));
         const action = payload.action || 'create';
         const data = payload.data || {};
+        const actor = await resolveAuditContext(payload, companyId);
+        const canOverridePrice =
+          actor.is_super_admin || actor.role === 'admin' || actor.role === 'financeiro';
 
         const syncConcludedAppointmentToFinance = async (appt) => {
           if (!appt || !appt.id) return;
@@ -4931,6 +5862,9 @@ export async function invokeFunction(functionName, payload = {}) {
                 status: 'confirmado',
                 payment_method: appt.payment_method || (String(appt.payment_status || '').includes('card') ? 'CREDIT_CARD' : 'PIX'),
                 unit_id: appt.unit_id || null,
+                professional_id: appt.professional_id || null,
+                customer_id: appt.customer_id || null,
+                origin: 'appointment',
               });
             }
           } else if (!isConcluded) {
@@ -4941,116 +5875,727 @@ export async function invokeFunction(functionName, payload = {}) {
           }
         };
 
-        if (action === 'create') {
-          let serviceName = data.service_name;
-          let servicePrice = Number(data.price || 0);
-          if (data.service_id && (!serviceName || !servicePrice)) {
-            const svc = await Service.get(data.service_id);
-            if (svc) {
-              serviceName = serviceName || svc.name;
-              if (!servicePrice) servicePrice = Number(svc.price || 0);
+        const syncConcludedAppointmentToCommission = async (appt) => {
+          if (!appt || !appt.id) return;
+          const targetCompanyId = appt.company_id || companyId;
+          const isConcluded = String(appt.status || '').trim().toLowerCase() === 'concluido';
+
+          try {
+            const existingComms = await Commission.filter({
+              company_id: targetCompanyId,
+              appointment_id: appt.id,
+            });
+            const existingComm = (existingComms || []).find(
+              (c) => String(c.appointment_id) === String(appt.id)
+            );
+
+            if (isConcluded) {
+              if (existingComm) return; // Idempotente: comissão já gerada para este agendamento
+              if (!appt.professional_id) return;
+
+              const pro = await Professional.get(appt.professional_id).catch(() => null);
+              if (!pro) return;
+
+              const commType =
+                String(pro.commission_type || 'percent').trim().toLowerCase() === 'fixed'
+                  ? 'fixed'
+                  : 'percent';
+              const rawCommVal = pro.commission_rate ?? pro.commission_value ?? 0;
+              const commValue = Number(rawCommVal);
+              if (!Number.isFinite(commValue) || commValue <= 0) return;
+
+              const servicePrice = Number(appt.price || 0);
+              const computedAmount =
+                commType === 'fixed'
+                  ? +commValue.toFixed(2)
+                  : +((servicePrice * commValue) / 100).toFixed(2);
+              if (!Number.isFinite(computedAmount) || computedAmount <= 0) return;
+
+              const earnedAt =
+                appt.completed_at ||
+                appt.scheduled_at ||
+                (appt.date ? `${String(appt.date).slice(0, 10)}T12:00:00.000Z` : new Date().toISOString());
+
+              await Commission.create({
+                company_id: targetCompanyId,
+                appointment_id: appt.id,
+                professional_id: appt.professional_id,
+                professional_name: appt.professional_name || pro.name || 'Profissional',
+                service_id: appt.service_id || null,
+                service_name: appt.service_name || 'Serviço',
+                service_price: servicePrice,
+                commission_type: commType,
+                commission_value: commValue,
+                amount: computedAmount,
+                status: 'pendente',
+                earned_at: earnedAt,
+                unit_id: appt.unit_id || null,
+              });
+            } else if (existingComm && existingComm.status === 'pendente') {
+              await Commission.delete(existingComm.id);
             }
+          } catch (commErr) {
+            console.warn('[mutateAppointment] Aviso ao sincronizar comissão:', commErr?.message);
           }
-          let proName = data.professional_name;
-          if (data.professional_id && !proName) {
-            const pro = await Professional.get(data.professional_id);
-            if (pro) proName = pro.name;
+        };
+
+        if (action === 'create') {
+          const targetUnitId = data.unit_id || payload.active_unit_id || null;
+          if (targetUnitId && !canAccessUnit(actor, targetUnitId)) {
+            return {
+              status: 403,
+              data: {
+                success: false,
+                error: 'FORBIDDEN_UNIT',
+                message: 'Seu perfil não tem permissão para agendar nesta unidade.',
+              },
+            };
           }
 
-          const created = await Appointment.create({
-            ...data,
-            company_id: companyId,
-            service_name: serviceName || 'Serviço',
-            professional_name: proName || 'Profissional',
-            price: servicePrice,
+          let targetProId = data.professional_id;
+          if (actor.role === 'barbeiro') {
+            if (!actor.professional_id || (targetProId && String(targetProId) !== String(actor.professional_id))) {
+              return {
+                status: 403,
+                data: {
+                  success: false,
+                  error: 'FORBIDDEN_ROLE',
+                  message: 'Barbeiros só podem criar agendamentos na própria agenda.',
+                },
+              };
+            }
+            targetProId = actor.professional_id;
+          }
+
+          let serviceName = data.service_name;
+          let servicePrice = Number(data.price || 0);
+          let serviceDuration = Number(data.custom_duration_minutes || data.duration_minutes || 0);
+          if (data.service_id) {
+            const svc = await Service.get(data.service_id).catch(() => null);
+            if (svc && svc.company_id && String(svc.company_id) !== String(companyId)) {
+              return { status: 400, data: { success: false, error: 'INVALID_SERVICE' } };
+            }
+            if (svc) {
+              serviceName = serviceName || svc.name;
+              if (!serviceDuration && svc.duration_minutes) serviceDuration = Number(svc.duration_minutes);
+              if (!canOverridePrice || !servicePrice) {
+                servicePrice = Number(svc.price || 0);
+              }
+            }
+          }
+
+          let proName = data.professional_name;
+          if (targetProId) {
+            const pro = await Professional.get(targetProId).catch(() => null);
+            if (pro && pro.company_id && String(pro.company_id) !== String(companyId)) {
+              return { status: 400, data: { success: false, error: 'INVALID_PROFESSIONAL' } };
+            }
+            if (pro) proName = proName || pro.name;
+          }
+
+          const scheduledRaw =
+            data.scheduled_at ||
+            (data.date ? `${String(data.date).slice(0, 10)}T${String(data.time || '09:00').slice(0, 5)}:00-03:00` : null);
+
+          // Validação obrigatória server-side de conflito e bloqueio antes de gravar
+          const slotCheck = await validateAppointmentSlot({
+            companyId,
+            professionalId: targetProId,
+            serviceId: data.service_id,
+            scheduledAt: scheduledRaw,
+            date: data.date,
+            time: data.time,
+            customDurationMinutes: data.custom_duration_minutes,
+            durationMinutes: serviceDuration || 30,
+            unitId: targetUnitId,
             status: data.status || 'agendado',
           });
+          if (!slotCheck.valid) {
+            return {
+              status: slotCheck.status || 409,
+              data: {
+                success: false,
+                error: slotCheck.error,
+                message: slotCheck.message,
+              },
+            };
+          }
+
+          const brParts = scheduledRaw ? toBrasiliaDateParts(scheduledRaw) : {};
+          const {
+            paid_online: _ignorePaidOnline,
+            asaas_payment_id: _ignoreAsaasPay,
+            company_id: _ignoreComp,
+            ...safeCreateData
+          } = data;
+
+          const created = await Appointment.create({
+            ...safeCreateData,
+            company_id: companyId,
+            unit_id: targetUnitId,
+            professional_id: targetProId,
+            service_name: serviceName || 'Serviço',
+            professional_name: proName || 'Profissional',
+            date: data.date || brParts.dateStr || undefined,
+            time: data.time || brParts.timeFormatted || undefined,
+            scheduled_at: scheduledRaw || data.scheduled_at,
+            duration_minutes: serviceDuration || 30,
+            price: servicePrice,
+            status: data.status || 'agendado',
+            ...(String(data.status || '').toLowerCase() === 'concluido' && !data.completed_at
+              ? { completed_at: new Date().toISOString() }
+              : {}),
+          });
           await syncConcludedAppointmentToFinance(created);
+          await syncConcludedAppointmentToCommission(created);
+          if (['agendado', 'confirmado'].includes(String(created?.status || '').toLowerCase())) {
+            void triggerTransactionalAppointmentConfirmation({
+              companyId,
+              appointment: created,
+            }).catch(() => {});
+          }
           return { data: { success: true, appointment: created } };
         }
 
         if (action === 'update' && payload.id) {
-          const updated = await Appointment.update(payload.id, data);
+          const existing = await Appointment.get(payload.id).catch(() => null);
+          if (!existing || (existing.company_id && String(existing.company_id) !== String(companyId))) {
+            return { status: 404, data: { success: false, error: 'NOT_FOUND' } };
+          }
+
+          // Isolamento por papel: barbeiro só altera próprios agendamentos e não pode reatribuir para outro
+          if (actor.role === 'barbeiro') {
+            if (
+              !actor.professional_id ||
+              String(existing.professional_id) !== String(actor.professional_id) ||
+              (data.professional_id && String(data.professional_id) !== String(actor.professional_id))
+            ) {
+              return {
+                status: 403,
+                data: {
+                  success: false,
+                  error: 'FORBIDDEN_ROLE',
+                  message: 'Barbeiros só podem editar os próprios agendamentos.',
+                },
+              };
+            }
+          }
+
+          // Isolamento por unidade do membro
+          const nextUnitId = data.unit_id !== undefined ? data.unit_id : existing.unit_id;
+          if (
+            (existing.unit_id && !canAccessUnit(actor, existing.unit_id)) ||
+            (nextUnitId && !canAccessUnit(actor, nextUnitId))
+          ) {
+            return {
+              status: 403,
+              data: {
+                success: false,
+                error: 'FORBIDDEN_UNIT',
+                message: 'Seu perfil não tem acesso a esta unidade.',
+              },
+            };
+          }
+
+          // Proteção contra adulteração de campos sensíveis
+          const {
+            paid_online: _ignorePaidOnline,
+            asaas_payment_id: _ignoreAsaasPay,
+            company_id: _ignoreComp,
+            ...rawPatch
+          } = data;
+
+          const safePatch = { ...rawPatch };
+          if (!canOverridePrice && 'price' in safePatch) {
+            delete safePatch.price;
+          }
+
+          // Validação cross-tenant ao trocar profissional ou serviço
+          if (safePatch.professional_id && String(safePatch.professional_id) !== String(existing.professional_id)) {
+            const targetPro = await Professional.get(safePatch.professional_id).catch(() => null);
+            if (!targetPro || (targetPro.company_id && String(targetPro.company_id) !== String(companyId))) {
+              return { status: 400, data: { success: false, error: 'INVALID_PROFESSIONAL' } };
+            }
+            safePatch.professional_name = targetPro.name || safePatch.professional_name;
+          }
+          if (safePatch.service_id && String(safePatch.service_id) !== String(existing.service_id)) {
+            const targetSvc = await Service.get(safePatch.service_id).catch(() => null);
+            if (!targetSvc || (targetSvc.company_id && String(targetSvc.company_id) !== String(companyId))) {
+              return { status: 400, data: { success: false, error: 'INVALID_SERVICE' } };
+            }
+            safePatch.service_name = targetSvc.name || safePatch.service_name;
+          }
+
+          // Sincroniza date/time no fuso de Brasília quando scheduled_at é alterado (drag & drop / edição)
+          if (safePatch.scheduled_at) {
+            const brParts = toBrasiliaDateParts(safePatch.scheduled_at);
+            if (brParts.dateStr) safePatch.date = brParts.dateStr;
+            if (brParts.timeFormatted) safePatch.time = brParts.timeFormatted;
+          }
+
+          // Auto-stamp completed_at ao concluir
+          if (String(safePatch.status || '').toLowerCase() === 'concluido' && !existing.completed_at && !safePatch.completed_at) {
+            safePatch.completed_at = new Date().toISOString();
+          }
+
+          // Revalida conflitos e bloqueios em qualquer mudança de horário, duração (resize/DnD), profissional, serviço, unidade ou reativação
+          const affectsSchedule =
+            'scheduled_at' in safePatch ||
+            'date' in safePatch ||
+            'time' in safePatch ||
+            'professional_id' in safePatch ||
+            'service_id' in safePatch ||
+            'custom_duration_minutes' in safePatch ||
+            'duration_minutes' in safePatch ||
+            'unit_id' in safePatch ||
+            ('status' in safePatch && !NON_OCCUPYING_APPT_STATUSES.has(String(safePatch.status || '').toLowerCase()));
+
+          if (affectsSchedule) {
+            const mergedProId = safePatch.professional_id || existing.professional_id;
+            const mergedServiceId = safePatch.service_id || existing.service_id;
+            const mergedScheduledAt = safePatch.scheduled_at || existing.scheduled_at;
+            const mergedDate = safePatch.date || existing.date;
+            const mergedTime = safePatch.time || existing.time;
+            const mergedCustomDur =
+              safePatch.custom_duration_minutes !== undefined
+                ? safePatch.custom_duration_minutes
+                : existing.custom_duration_minutes;
+            const mergedDur =
+              safePatch.duration_minutes !== undefined
+                ? safePatch.duration_minutes
+                : existing.duration_minutes;
+            const mergedStatus = safePatch.status || existing.status || 'agendado';
+
+            const slotCheck = await validateAppointmentSlot({
+              companyId,
+              professionalId: mergedProId,
+              serviceId: mergedServiceId,
+              scheduledAt: mergedScheduledAt,
+              date: mergedDate,
+              time: mergedTime,
+              customDurationMinutes: mergedCustomDur,
+              durationMinutes: mergedDur,
+              unitId: nextUnitId,
+              excludeAppointmentId: existing.id,
+              status: mergedStatus,
+            });
+            if (!slotCheck.valid) {
+              return {
+                status: slotCheck.status || 409,
+                data: {
+                  success: false,
+                  error: slotCheck.error,
+                  message: slotCheck.message,
+                },
+              };
+            }
+          }
+
+          const updated = await Appointment.update(payload.id, safePatch);
           const fullAppt = updated || (await Appointment.get(payload.id));
           await syncConcludedAppointmentToFinance(fullAppt);
+          await syncConcludedAppointmentToCommission(fullAppt);
+          const prevStatus = String(existing.status || '').toLowerCase();
+          const nextStatus = String(fullAppt?.status || '').toLowerCase();
+          if (nextStatus === 'confirmado' && prevStatus !== 'confirmado') {
+            void triggerTransactionalAppointmentConfirmation({
+              companyId,
+              appointment: fullAppt,
+            }).catch(() => {});
+          }
           return { data: { success: true, appointment: fullAppt } };
         }
 
         if (action === 'delete' && payload.id) {
+          if (actor.role === 'barbeiro') {
+            return {
+              status: 403,
+              data: {
+                success: false,
+                error: 'FORBIDDEN_ROLE',
+                message: 'Barbeiros não podem excluir agendamentos.',
+              },
+            };
+          }
+          const existing = await Appointment.get(payload.id).catch(() => null);
+          if (!existing || (existing.company_id && String(existing.company_id) !== String(companyId))) {
+            return { status: 404, data: { success: false, error: 'NOT_FOUND' } };
+          }
+          if (existing.unit_id && !canAccessUnit(actor, existing.unit_id)) {
+            return { status: 403, data: { success: false, error: 'FORBIDDEN_UNIT' } };
+          }
+
           await Appointment.delete(payload.id);
           try {
             await FinancialEntry.delete(payload.id);
           } catch (_) {}
+          try {
+            const linkedComms = await Commission.filter({
+              company_id: companyId,
+              appointment_id: payload.id,
+            });
+            for (const c of linkedComms || []) {
+              if (c.status === 'pendente') {
+                await Commission.delete(c.id);
+              }
+            }
+          } catch (_) {}
           return { data: { success: true } };
         }
 
-        return { data: { success: false, error: 'INVALID_ACTION' } };
+        return { status: 400, data: { success: false, error: 'INVALID_ACTION' } };
+      }
+
+      case 'mutateCommission': {
+        const companyId = payload.company_id || (await resolveCompanyId(payload));
+        const featCheck = await checkCompanyFeature(companyId, 'commissions');
+        if (!featCheck.allowed) return featCheck.response;
+
+        const action = String(payload.action || '').trim();
+        const actor = await resolveAuditContext(payload, companyId);
+
+        if (actor.role === 'barbeiro' || actor.role === 'recepcao') {
+          return { status: 403, data: { success: false, error: 'FORBIDDEN_ROLE' } };
+        }
+
+        try {
+          const comp = await Company.get(companyId);
+          if (comp?.status === 'blocked' || comp?.is_blocked_by_billing === true) {
+            return { status: 403, data: { success: false, error: 'COMPANY_BLOCKED' } };
+          }
+        } catch (_) {}
+
+        const nowIso = new Date().toISOString();
+
+        if (action === 'mark_paid') {
+          const commissionIds = payload.commission_ids;
+          if (!Array.isArray(commissionIds) || commissionIds.length === 0) {
+            return { status: 400, data: { success: false, error: 'commission_ids_required' } };
+          }
+          if (commissionIds.length > 200) {
+            return {
+              status: 400,
+              data: {
+                success: false,
+                error: 'BATCH_TOO_LARGE',
+                message: 'Selecione no máximo 200 comissões por vez.',
+              },
+            };
+          }
+
+          const results = { updated: [], skipped: [] };
+          for (const id of commissionIds) {
+            try {
+              const existing = await Commission.get(id);
+              if (!existing || (companyId && String(existing.company_id) !== String(companyId))) {
+                results.skipped.push({ id, reason: 'NOT_FOUND' });
+                continue;
+              }
+              if (existing.unit_id && !canAccessUnit(actor, existing.unit_id)) {
+                results.skipped.push({ id, reason: 'FORBIDDEN_UNIT' });
+                continue;
+              }
+              if (existing.status === 'pago') {
+                results.skipped.push({ id, reason: 'ALREADY_PAID' });
+                continue;
+              }
+              await Commission.update(id, {
+                status: 'pago',
+                paid_at: nowIso,
+                paid_by: actor.email,
+              });
+              results.updated.push(id);
+            } catch (err) {
+              console.warn('[mutateCommission] Falha ao pagar comissão:', id, err?.message);
+              results.skipped.push({ id, reason: 'UPDATE_FAILED' });
+            }
+          }
+
+          try {
+            await entities.AuditLog.create({
+              company_id: companyId,
+              actor_email: actor.email,
+              actor_type: actor.actor_type,
+              action: 'PAY_COMMISSION_BATCH',
+              target_type: 'Commission',
+              target_id: results.updated.join(','),
+              metadata: {
+                company_id: companyId,
+                requested: commissionIds.length,
+                updated: results.updated.length,
+                skipped: results.skipped.length,
+                skipped_reasons: results.skipped,
+              },
+              created_at: nowIso,
+              created_date: nowIso,
+            });
+          } catch (_) {}
+
+          return {
+            data: {
+              success: true,
+              updated_count: results.updated.length,
+              skipped_count: results.skipped.length,
+              results,
+            },
+          };
+        }
+
+        if (action === 'create') {
+          const d = payload.data || payload;
+          const amount = Number(d.amount || 0);
+          if (!d.professional_id || !Number.isFinite(amount) || amount <= 0) {
+            return { status: 400, data: { success: false, error: 'INVALID_COMMISSION_DATA' } };
+          }
+          const pro = await Professional.get(d.professional_id).catch(() => null);
+          if (!pro || (companyId && String(pro.company_id) !== String(companyId))) {
+            return { status: 400, data: { success: false, error: 'INVALID_PROFESSIONAL' } };
+          }
+          const targetUnitId = d.unit_id || payload.active_unit_id || null;
+          if (targetUnitId && !canAccessUnit(actor, targetUnitId)) {
+            return { status: 403, data: { success: false, error: 'FORBIDDEN_UNIT' } };
+          }
+          const created = await Commission.create({
+            company_id: companyId,
+            appointment_id: d.appointment_id || null,
+            professional_id: d.professional_id,
+            professional_name: d.professional_name || pro?.name || 'Profissional',
+            service_id: d.service_id || null,
+            service_name: d.service_name || 'Serviço',
+            service_price: Number(d.service_price || 0),
+            commission_type: d.commission_type || pro?.commission_type || 'percent',
+            commission_value: Number(d.commission_value ?? pro?.commission_rate ?? pro?.commission_value ?? 0),
+            amount: +amount.toFixed(2),
+            status: d.status === 'pago' ? 'pago' : 'pendente',
+            earned_at: d.earned_at || nowIso,
+            unit_id: targetUnitId,
+          });
+          return { data: { success: true, commission: created } };
+        }
+
+        if ((action === 'update' || action === 'mark_pending') && (payload.commission_id || payload.id)) {
+          const targetId = payload.commission_id || payload.id;
+          const existing = await Commission.get(targetId);
+          if (!existing || (companyId && String(existing.company_id) !== String(companyId))) {
+            return { status: 404, data: { success: false, error: 'NOT_FOUND' } };
+          }
+          if (existing.unit_id && !canAccessUnit(actor, existing.unit_id)) {
+            return { status: 403, data: { success: false, error: 'FORBIDDEN_UNIT' } };
+          }
+          const patch =
+            action === 'mark_pending'
+              ? { status: 'pendente', paid_at: null, paid_by: null }
+              : {
+                  ...(payload.status ? { status: payload.status } : {}),
+                  ...(payload.notes !== undefined ? { notes: sanitizeInputText(payload.notes, 500) } : {}),
+                  ...(payload.status === 'pago' ? { paid_at: nowIso, paid_by: actor.email } : {}),
+                };
+          const updated = await Commission.update(targetId, patch);
+          return { data: { success: true, commission: updated } };
+        }
+
+        return { status: 400, data: { success: false, error: 'INVALID_ACTION' } };
       }
 
       case 'mutateFinancialEntry': {
         const companyId = payload.company_id || (await resolveCompanyId(payload));
         const action = payload.action || 'create';
         const data = payload.data || {};
+        const actor = await resolveAuditContext(payload, companyId);
+        const nowIso = new Date().toISOString();
 
         if (action === 'create') {
-          const kind = data.type || data.entry_kind || 'entrada';
+          const kind = String(data.entry_kind || data.type || 'entrada').trim().toLowerCase();
+          const requiredCap =
+            kind === 'sangria' ? 'sangria' : kind === 'suprimento' ? 'suprimento' : 'create_entry';
+          if (!hasCashCap(actor, requiredCap)) {
+            return { status: 403, data: { success: false, error: 'FORBIDDEN_CAP' } };
+          }
+          const targetUnitId = data.unit_id || payload.active_unit_id || null;
+          if (targetUnitId && !canAccessUnit(actor, targetUnitId)) {
+            return { status: 403, data: { success: false, error: 'FORBIDDEN_UNIT' } };
+          }
+
+          const amount = Number(data.amount || 0);
+          if (!Number.isFinite(amount) || amount <= 0) {
+            return { status: 400, data: { success: false, error: 'invalid_amount' } };
+          }
+          if ((kind === 'sangria' || kind === 'suprimento') && !String(data.justification || '').trim()) {
+            return { status: 400, data: { success: false, error: 'justification_required' } };
+          }
           const created = await FinancialEntry.create({
             ...data,
             company_id: companyId,
+            unit_id: targetUnitId,
             type: kind,
             entry_kind: kind,
-            amount: Number(data.amount || 0),
-            date: data.date || new Date().toISOString().slice(0, 10),
+            amount,
+            date: data.date || nowIso.slice(0, 10),
             status: data.status || 'confirmado',
+            origin: data.origin || 'manual',
+            created_by: actor.email,
           });
+          if (kind === 'sangria' || kind === 'suprimento') {
+            try {
+              await entities.AuditLog.create({
+                company_id: companyId,
+                actor_email: actor.email,
+                actor_type: actor.actor_type,
+                action: kind === 'sangria' ? 'SANGRIA' : 'SUPRIMENTO',
+                target_type: 'FinancialEntry',
+                target_id: created?.id || null,
+                after: {
+                  amount,
+                  justification: data.justification || '',
+                  payment_method: data.payment_method || 'dinheiro',
+                },
+                metadata: {
+                  company_id: companyId,
+                  unit_id: targetUnitId,
+                  cash_register_id: data.cash_register_id || null,
+                },
+                created_at: nowIso,
+                created_date: nowIso,
+              });
+            } catch (_) {}
+          }
           return { data: { success: true, entry: created } };
         }
 
         if (action === 'edit' && (payload.entry_id || payload.id)) {
+          if (!hasCashCap(actor, 'edit_entry')) {
+            return { status: 403, data: { success: false, error: 'FORBIDDEN_CAP' } };
+          }
           const entryId = payload.entry_id || payload.id;
-          const patch = payload.patch || payload.data || {};
+          const existing = await FinancialEntry.get(entryId).catch(() => null);
+          if (!existing || (existing.company_id && String(existing.company_id) !== String(companyId))) {
+            return { status: 404, data: { success: false, error: 'NOT_FOUND' } };
+          }
+          if (existing.unit_id && !canAccessUnit(actor, existing.unit_id)) {
+            return { status: 403, data: { success: false, error: 'FORBIDDEN_UNIT' } };
+          }
+          const { company_id: _ignoreComp, ...safePatchInput } = payload.patch || payload.data || {};
+          const patch = {
+            ...safePatchInput,
+            edited_at: nowIso,
+            edited_by: actor.email,
+          };
           const updated = await FinancialEntry.update(entryId, patch);
+          try {
+            await entities.AuditLog.create({
+              company_id: existing.company_id || companyId,
+              actor_email: actor.email,
+              actor_type: actor.actor_type,
+              action: 'EDIT_FINANCIAL_ENTRY',
+              target_type: 'FinancialEntry',
+              target_id: entryId,
+              before: {
+                description: existing.description,
+                amount: existing.amount,
+                payment_method: existing.payment_method,
+                justification: existing.justification,
+              },
+              after: patch,
+              metadata: {
+                company_id: existing.company_id || companyId,
+                unit_id: existing.unit_id || null,
+                cash_register_id: existing.cash_register_id || null,
+              },
+              created_at: nowIso,
+              created_date: nowIso,
+            });
+          } catch (_) {}
           return { data: { success: true, entry: updated } };
         }
 
         if (action === 'delete' && (payload.entry_id || payload.id)) {
-          await FinancialEntry.delete(payload.entry_id || payload.id);
+          if (!hasCashCap(actor, 'delete_entry')) {
+            return { status: 403, data: { success: false, error: 'FORBIDDEN_CAP' } };
+          }
+          const entryId = payload.entry_id || payload.id;
+          const existing = await FinancialEntry.get(entryId).catch(() => null);
+          if (!existing || (existing.company_id && String(existing.company_id) !== String(companyId))) {
+            return { status: 404, data: { success: false, error: 'NOT_FOUND' } };
+          }
+          if (existing.unit_id && !canAccessUnit(actor, existing.unit_id)) {
+            return { status: 403, data: { success: false, error: 'FORBIDDEN_UNIT' } };
+          }
+          await FinancialEntry.delete(entryId);
+          try {
+            await entities.AuditLog.create({
+              company_id: existing.company_id || companyId,
+              actor_email: actor.email,
+              actor_type: actor.actor_type,
+              action: 'DELETE_FINANCIAL_ENTRY',
+              target_type: 'FinancialEntry',
+              target_id: entryId,
+              before: {
+                description: existing.description,
+                amount: existing.amount,
+                entry_kind: existing.entry_kind || existing.type,
+                payment_method: existing.payment_method,
+              },
+              after: {
+                deletion_reason: String(payload.reason || '').trim() || 'Exclusão manual',
+              },
+              metadata: {
+                company_id: existing.company_id || companyId,
+                unit_id: existing.unit_id || null,
+                cash_register_id: existing.cash_register_id || null,
+              },
+              created_at: nowIso,
+              created_date: nowIso,
+            });
+          } catch (_) {}
           return { data: { success: true } };
         }
 
-        return { data: { success: false, error: 'INVALID_ACTION' } };
+        return { status: 400, data: { success: false, error: 'INVALID_ACTION' } };
       }
 
       case 'closeCashRegister': {
         const companyId = payload.company_id || (await resolveCompanyId(payload));
         const registerId = payload.register_id || payload.id;
         if (!registerId) {
-          return { data: { success: false, error: 'REGISTER_ID_REQUIRED' } };
+          return { status: 400, data: { success: false, error: 'REGISTER_ID_REQUIRED' } };
         }
 
-        const existing = await entities.CashRegister.get(registerId);
+        const actor = await resolveAuditContext(payload, companyId);
+        if (!hasCashCap(actor, 'close_register')) {
+          return { status: 403, data: { success: false, error: 'FORBIDDEN_CAP' } };
+        }
+
+        const existing = await entities.CashRegister.get(registerId).catch(() => null);
+        if (!existing || (existing.company_id && String(existing.company_id) !== String(companyId))) {
+          return { status: 404, data: { success: false, error: 'NOT_FOUND' } };
+        }
+        if (existing.unit_id && !canAccessUnit(actor, existing.unit_id)) {
+          return { status: 403, data: { success: false, error: 'FORBIDDEN_UNIT' } };
+        }
+
         const parsedFinalAmount = Number(
           String(payload.final_amount ?? 0).replace(',', '.')
         );
         const finalAmount = Number.isFinite(parsedFinalAmount) ? parsedFinalAmount : 0;
-        const initialAmount = Number(existing?.initial_amount || 0);
+        const initialAmount = Number(existing.initial_amount || 0);
 
         let expectedAmount = initialAmount;
+        let totalIn = 0;
+        let totalOut = 0;
+        let totalSangria = 0;
+        let totalSuprimento = 0;
         const paymentBreakdown = {};
         try {
           const allEntries = await FinancialEntry.filter({ company_id: companyId }, '-created_date', 500);
           const regEntries = (allEntries || []).filter((e) => {
             if (e.deleted_at) return false;
             if (e.cash_register_id) return String(e.cash_register_id) === String(registerId);
-            if (existing?.opened_at) {
+            if (existing.unit_id && e.unit_id && String(e.unit_id) !== String(existing.unit_id)) return false;
+            if (existing.opened_at) {
               return new Date(e.created_date || e.created_at || e.date) >= new Date(existing.opened_at);
             }
             return false;
           });
-          let totalIn = 0;
-          let totalOut = 0;
-          let totalSangria = 0;
-          let totalSuprimento = 0;
           for (const e of regEntries) {
             const kind = e.entry_kind || (e.type === 'saida' ? 'saida' : 'entrada');
             const amt = Number(e.amount || 0);
@@ -5076,22 +6621,63 @@ export async function invokeFunction(functionName, payload = {}) {
         const updatedRegister = await entities.CashRegister.update(registerId, {
           status: 'fechado',
           closed_at: closedAt,
+          closed_by: actor.email,
           final_amount: finalAmount,
           expected_amount: expectedAmount,
           difference,
+          total_entries: +totalIn.toFixed(2),
+          total_exits: +totalOut.toFixed(2),
+          total_sangria: +totalSangria.toFixed(2),
+          total_suprimento: +totalSuprimento.toFixed(2),
           payment_breakdown: paymentBreakdown,
-          notes: payload.notes !== undefined ? payload.notes : (existing?.notes || ''),
+          notes: payload.notes !== undefined ? payload.notes : (existing.notes || ''),
         });
 
         try {
-          const targetCompanyId = existing?.company_id || companyId;
+          await entities.AuditLog.create({
+            company_id: existing.company_id || companyId,
+            actor_email: actor.email,
+            actor_type: actor.actor_type,
+            action: 'CLOSE_CASH_REGISTER',
+            target_type: 'CashRegister',
+            target_id: registerId,
+            after: {
+              final_amount: finalAmount,
+              expected_amount: expectedAmount,
+              difference,
+              total_entries: +totalIn.toFixed(2),
+              total_exits: +totalOut.toFixed(2),
+              total_sangria: +totalSangria.toFixed(2),
+              total_suprimento: +totalSuprimento.toFixed(2),
+            },
+            metadata: {
+              company_id: existing.company_id || companyId,
+              unit_id: existing.unit_id || null,
+              cash_register_id: registerId,
+            },
+            created_at: closedAt,
+            created_date: closedAt,
+          });
+        } catch (_) {}
+
+        // Encerra apenas caixas abertos duplicados da MESMA unidade (nunca interfere em outras filiais)
+        try {
+          const targetCompanyId = existing.company_id || companyId;
+          const targetUnitKey = existing.unit_id ? String(existing.unit_id) : null;
           if (targetCompanyId) {
             const allCompanyRegs = await entities.CashRegister.filter({ company_id: targetCompanyId }, '-opened_at', 50);
             for (const reg of allCompanyRegs || []) {
-              if (reg && reg.status === 'aberto' && String(reg.id) !== String(registerId)) {
+              const regUnitKey = reg?.unit_id ? String(reg.unit_id) : null;
+              if (
+                reg &&
+                reg.status === 'aberto' &&
+                String(reg.id) !== String(registerId) &&
+                regUnitKey === targetUnitKey
+              ) {
                 await entities.CashRegister.update(reg.id, {
                   status: 'fechado',
                   closed_at: closedAt,
+                  closed_by: actor.email,
                   final_amount: Number(reg.initial_amount || 0),
                   expected_amount: Number(reg.initial_amount || 0),
                   difference: 0,
@@ -5105,17 +6691,302 @@ export async function invokeFunction(functionName, payload = {}) {
           data: {
             success: true,
             register: {
-              ...(existing || {}),
+              ...existing,
               ...(updatedRegister || {}),
               id: registerId,
-              company_id: existing?.company_id || companyId,
+              company_id: existing.company_id || companyId,
               status: 'fechado',
               closed_at: closedAt,
+              closed_by: actor.email,
               final_amount: finalAmount,
               expected_amount: expectedAmount,
               difference,
+              total_entries: +totalIn.toFixed(2),
+              total_exits: +totalOut.toFixed(2),
+              total_sangria: +totalSangria.toFixed(2),
+              total_suprimento: +totalSuprimento.toFixed(2),
               payment_breakdown: paymentBreakdown,
-              notes: payload.notes !== undefined ? payload.notes : (existing?.notes || ''),
+              notes: payload.notes !== undefined ? payload.notes : (existing.notes || ''),
+            },
+          },
+        };
+      }
+
+      case 'getCashAudit': {
+        const companyId = payload.company_id || (await resolveCompanyId(payload));
+        const [actor, unitContext] = await Promise.all([
+          resolveAuditContext(payload, companyId),
+          resolveCompanyUnitContext(companyId),
+        ]);
+
+        if (!hasCashCap(actor, 'view_audit')) {
+          return { status: 403, data: { success: false, error: 'FORBIDDEN_CAP', events: [] } };
+        }
+
+        const fromT = payload.from ? new Date(payload.from).getTime() : null;
+        const toT = payload.to ? new Date(payload.to).getTime() : null;
+        const filterUnitId = payload.unit_id || payload.active_unit_id || null;
+        const filterActor = payload.actor_email ? String(payload.actor_email).trim().toLowerCase() : null;
+        const filterAction = payload.action ? String(payload.action).trim().toUpperCase() : null;
+
+        if (filterUnitId && !canAccessUnit(actor, filterUnitId)) {
+          return { status: 403, data: { success: false, error: 'FORBIDDEN_UNIT', events: [] } };
+        }
+
+        const restrictedUnits =
+          !actor.is_cross_unit && Array.isArray(actor.unit_ids) && actor.unit_ids.length > 0
+            ? new Set(actor.unit_ids.map(String))
+            : null;
+
+        const inRange = (iso) => {
+          if (!iso) return false;
+          const t = new Date(iso).getTime();
+          if (Number.isNaN(t)) return false;
+          if (fromT != null && !Number.isNaN(fromT) && t < fromT) return false;
+          if (toT != null && !Number.isNaN(toT) && t > toT) return false;
+          return true;
+        };
+
+        const matchesActor = (emailVal) => {
+          if (!filterActor) return true;
+          return String(emailVal || '').trim().toLowerCase() === filterActor;
+        };
+
+        const matchesUnit = (unitVal) => {
+          const recUnit = unitVal ? String(unitVal) : null;
+          if (filterUnitId) {
+            if (recUnit) return recUnit === String(filterUnitId);
+            if (!unitContext.isMultiUnit) return true;
+            return Boolean(unitContext.primaryUnitId && String(filterUnitId) === unitContext.primaryUnitId);
+          }
+          if (restrictedUnits) {
+            if (recUnit) return restrictedUnits.has(recUnit);
+            if (!unitContext.isMultiUnit) return true;
+            return Boolean(unitContext.primaryUnitId && restrictedUnits.has(unitContext.primaryUnitId));
+          }
+          return true;
+        };
+
+        const [auditLogs, registers, financialEntries] = await Promise.all([
+          entities.AuditLog.filter({ company_id: companyId }, '-created_date', 1000).catch(() => []),
+          entities.CashRegister.filter({ company_id: companyId }, '-opened_at', 500).catch(() => []),
+          FinancialEntry.filter({ company_id: companyId }, '-created_date', 1000).catch(() => []),
+        ]);
+
+        const CASH_ACTIONS = new Set([
+          'OPEN_CASH_REGISTER',
+          'CLOSE_CASH_REGISTER',
+          'EDIT_FINANCIAL_ENTRY',
+          'DELETE_FINANCIAL_ENTRY',
+          'SANGRIA',
+          'SUPRIMENTO',
+          'BLOCKED_ATTEMPT',
+        ]);
+
+        const events = [];
+        const loggedCloseRegisterIds = new Set();
+        const loggedOpenRegisterIds = new Set();
+        const loggedEntryIds = new Set();
+
+        // 1) Eventos diretos da tabela AuditLog
+        for (const a of auditLogs || []) {
+          const act = String(a.action || '').trim().toUpperCase();
+          if (!CASH_ACTIONS.has(act)) continue;
+          const meta = a.metadata || {};
+          const cId = a.company_id || meta.company_id;
+          if (cId && String(cId) !== String(companyId)) continue;
+          const ts = a.created_date || a.created_at;
+          if (!inRange(ts)) continue;
+          const unitVal = meta.unit_id || null;
+          if (!matchesUnit(unitVal)) continue;
+
+          if (act === 'CLOSE_CASH_REGISTER' && (a.target_id || meta.cash_register_id)) {
+            loggedCloseRegisterIds.add(String(a.target_id || meta.cash_register_id));
+          }
+          if (act === 'OPEN_CASH_REGISTER' && (a.target_id || meta.cash_register_id)) {
+            loggedOpenRegisterIds.add(String(a.target_id || meta.cash_register_id));
+          }
+          if ((act === 'SANGRIA' || act === 'SUPRIMENTO') && a.target_id) {
+            loggedEntryIds.add(String(a.target_id));
+          }
+
+          if (!matchesActor(a.actor_email)) continue;
+          if (filterAction && act !== filterAction) continue;
+
+          events.push({
+            id: `audit-${a.id}`,
+            kind: 'audit',
+            action: act,
+            actor_email: a.actor_email || 'sistema',
+            timestamp: ts,
+            target_type: a.target_type || null,
+            target_id: a.target_id || null,
+            before: a.before || null,
+            after: a.after || null,
+            unit_id: unitVal,
+            cash_register_id: meta.cash_register_id || null,
+            metadata: meta,
+          });
+        }
+
+        // 2) Caixas (CashRegister): aberturas, fechamentos, quebras e divergências
+        let closedRegistersCount = 0;
+        let discrepanciesCount = 0;
+        let totalDifference = 0;
+        const discrepancies = [];
+
+        for (const r of registers || []) {
+          if (r.company_id && String(r.company_id) !== String(companyId)) continue;
+          if (!matchesUnit(r.unit_id)) continue;
+
+          const openedAt = r.opened_at || r.created_at;
+          if (
+            openedAt &&
+            inRange(openedAt) &&
+            !loggedOpenRegisterIds.has(String(r.id)) &&
+            matchesActor(r.opened_by) &&
+            (!filterAction || filterAction === 'OPEN_CASH_REGISTER')
+          ) {
+            events.push({
+              id: `open-${r.id}`,
+              kind: 'register',
+              action: 'OPEN_CASH_REGISTER',
+              actor_email: r.opened_by || 'sistema',
+              timestamp: openedAt,
+              target_type: 'CashRegister',
+              target_id: r.id,
+              after: { initial_amount: Number(r.initial_amount || 0) },
+              unit_id: r.unit_id || null,
+              cash_register_id: r.id,
+            });
+          }
+
+          if (r.closed_at && inRange(r.closed_at)) {
+            closedRegistersCount += 1;
+            const finalAmt = Number(r.final_amount ?? 0);
+            const expectedAmt = Number(r.expected_amount ?? r.initial_amount ?? 0);
+            const diff =
+              r.difference !== undefined && r.difference !== null
+                ? Number(r.difference)
+                : +(finalAmt - expectedAmt).toFixed(2);
+            if (Math.abs(diff) >= 0.01) {
+              discrepanciesCount += 1;
+              totalDifference = +(totalDifference + diff).toFixed(2);
+              discrepancies.push({
+                cash_register_id: r.id,
+                unit_id: r.unit_id || null,
+                closed_at: r.closed_at,
+                closed_by: r.closed_by || r.opened_by || 'sistema',
+                expected_amount: expectedAmt,
+                final_amount: finalAmt,
+                difference: diff,
+                type: diff < 0 ? 'quebra' : 'sobra',
+              });
+            }
+
+            if (
+              !loggedCloseRegisterIds.has(String(r.id)) &&
+              matchesActor(r.closed_by || r.opened_by) &&
+              (!filterAction || filterAction === 'CLOSE_CASH_REGISTER')
+            ) {
+              events.push({
+                id: `close-${r.id}`,
+                kind: 'register',
+                action: 'CLOSE_CASH_REGISTER',
+                actor_email: r.closed_by || r.opened_by || 'sistema',
+                timestamp: r.closed_at,
+                target_type: 'CashRegister',
+                target_id: r.id,
+                after: {
+                  final_amount: finalAmt,
+                  expected_amount: expectedAmt,
+                  difference: diff,
+                },
+                unit_id: r.unit_id || null,
+                cash_register_id: r.id,
+              });
+            }
+          }
+        }
+
+        // 3) Movimentações financeiras (FinancialEntry): entradas, saídas, sangrias e suprimentos
+        let totalEntries = 0;
+        let totalExits = 0;
+        let totalSangria = 0;
+        let totalSuprimento = 0;
+        let entriesCount = 0;
+        let exitsCount = 0;
+        let sangriaCount = 0;
+        let suprimentoCount = 0;
+
+        for (const e of financialEntries || []) {
+          if (e.deleted_at) continue;
+          if (e.company_id && String(e.company_id) !== String(companyId)) continue;
+          if (!matchesUnit(e.unit_id)) continue;
+          const ts = e.created_date || e.created_at || (e.date ? `${String(e.date).slice(0, 10)}T12:00:00.000Z` : null);
+          if (!inRange(ts)) continue;
+
+          const kind = String(e.entry_kind || (e.type === 'saida' ? 'saida' : 'entrada')).toLowerCase();
+          const amt = Number(e.amount || 0);
+
+          if (kind === 'entrada') {
+            totalEntries = +(totalEntries + amt).toFixed(2);
+            entriesCount += 1;
+          } else if (kind === 'saida') {
+            totalExits = +(totalExits + amt).toFixed(2);
+            exitsCount += 1;
+          } else if (kind === 'sangria') {
+            totalSangria = +(totalSangria + amt).toFixed(2);
+            sangriaCount += 1;
+          } else if (kind === 'suprimento') {
+            totalSuprimento = +(totalSuprimento + amt).toFixed(2);
+            suprimentoCount += 1;
+          }
+
+          if (kind === 'sangria' || kind === 'suprimento') {
+            const actName = kind === 'sangria' ? 'SANGRIA' : 'SUPRIMENTO';
+            if (loggedEntryIds.has(String(e.id))) continue;
+            if (filterAction && filterAction !== actName) continue;
+            if (!matchesActor(e.created_by)) continue;
+
+            events.push({
+              id: `entry-${e.id}`,
+              kind: 'entry',
+              action: actName,
+              actor_email: e.created_by || 'sistema',
+              timestamp: ts,
+              target_type: 'FinancialEntry',
+              target_id: e.id,
+              after: {
+                amount: amt,
+                justification: e.justification || e.description || '',
+                payment_method: e.payment_method || 'dinheiro',
+              },
+              unit_id: e.unit_id || null,
+              cash_register_id: e.cash_register_id || null,
+            });
+          }
+        }
+
+        events.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+
+        return {
+          data: {
+            success: true,
+            events,
+            summary: {
+              total_entries: totalEntries,
+              entries_count: entriesCount,
+              total_exits: totalExits,
+              exits_count: exitsCount,
+              total_sangria: totalSangria,
+              sangria_count: sangriaCount,
+              total_suprimento: totalSuprimento,
+              suprimento_count: suprimentoCount,
+              closed_registers_count: closedRegistersCount,
+              discrepancies_count: discrepanciesCount,
+              total_difference: totalDifference,
+              discrepancies,
             },
           },
         };
@@ -5418,81 +7289,218 @@ export async function invokeFunction(functionName, payload = {}) {
         const companyId = payload.company_id || (await resolveCompanyId(payload));
         const featCheck = await checkCompanyFeature(companyId, 'subscriptions');
         if (!featCheck.allowed) return featCheck.response;
+        const actor = await resolveAuditContext(payload, companyId);
+        if (actor.role === 'barbeiro') {
+          return { status: 403, data: { success: false, error: 'FORBIDDEN_ROLE' } };
+        }
         const action = payload.action;
 
         if (action === 'subscribe') {
           const customerId = payload.customer_id;
           const planId = payload.plan_id;
           if (!customerId || !planId) {
-            return { data: { error: 'NOT_FOUND' } };
+            return { data: { success: false, error: 'NOT_FOUND' } };
           }
           const plan = await CustomerPlan.get(planId);
-          if (!plan) {
-            return { data: { error: 'NOT_FOUND' } };
+          if (!plan || (plan.company_id && String(plan.company_id) !== String(companyId))) {
+            return { status: 404, data: { success: false, error: 'NOT_FOUND' } };
           }
-          const allSubs = await CustomerSubscription.list('-created_at', 500);
+          if (plan.active === false || plan.is_active === false) {
+            return { data: { success: false, error: 'PLAN_INACTIVE' } };
+          }
+
+          const allSubs = await CustomerSubscription.filter({ company_id: companyId, customer_id: customerId });
           const existingActive = (allSubs || []).find(
-            s => s.customer_id === customerId && s.status === 'active'
+            (s) => String(s.customer_id) === String(customerId) && s.status === 'active'
           );
           if (existingActive) {
-            return { data: { error: 'ALREADY_SUBSCRIBED' } };
+            return { data: { success: false, error: 'ALREADY_SUBSCRIBED' } };
+          }
+
+          const planPrice = Number(plan.price_monthly ?? plan.price ?? 0);
+          const asaasSubId = payload.asaas_subscription_id ? String(payload.asaas_subscription_id).trim() : null;
+          const paymentId = payload.payment_id ? String(payload.payment_id).trim() : null;
+          const hasConfirmedCharge = Boolean(
+            asaasSubId ||
+            paymentId ||
+            payload.payment_confirmed === true ||
+            (payload.last_payment_status === 'pago' && payload.payment_method)
+          );
+          const requiresOnlineCharge =
+            planPrice > 0 &&
+            (payload.require_payment === true ||
+              payload.billing_mode === 'automatic' ||
+              plan.billing_mode === 'automatic' ||
+              plan.require_online_payment === true);
+
+          if (requiresOnlineCharge && !hasConfirmedCharge) {
+            return {
+              status: 402,
+              data: {
+                success: false,
+                error: 'PAYMENT_REQUIRED',
+                message: 'Este plano exige confirmação de cobrança antes da ativação.',
+              },
+            };
           }
 
           const now = new Date();
+          const nowIso = now.toISOString();
           const cycleEnd = new Date(now);
           cycleEnd.setMonth(cycleEnd.getMonth() + 1);
-          const isUnlimited = plan.type === 'unlimited';
+          const isUnlimited = String(plan.type || 'limited').toLowerCase() === 'unlimited';
+          const monthlyLimit = isUnlimited ? 9999 : Number(plan.usage_limit || 0);
+
+          // Planos pagos vinculados manualmente sem cobrança confirmada nascem em pending_payment (0 usos até pagamento)
+          const canActivateNow = planPrice <= 0 || hasConfirmedCharge;
 
           const created = await CustomerSubscription.create({
             company_id: companyId || plan.company_id,
             customer_id: customerId,
             plan_id: plan.id,
+            plan_name: plan.name,
             plan_name_snapshot: plan.name,
-            plan_price_snapshot: Number(plan.price_monthly || 0),
+            plan_price_snapshot: planPrice,
             plan_type_snapshot: plan.type || 'limited',
-            plan_usage_limit_snapshot: isUnlimited ? 9999 : Number(plan.usage_limit || 0),
-            status: 'active',
-            started_at: now.toISOString(),
-            current_cycle_start: now.toISOString(),
+            plan_usage_limit_snapshot: monthlyLimit,
+            status: canActivateNow ? 'active' : 'pending_payment',
+            asaas_subscription_id: asaasSubId,
+            started_at: nowIso,
+            current_period_start: nowIso,
+            current_period_end: cycleEnd.toISOString(),
+            current_cycle_start: nowIso,
             current_cycle_end: cycleEnd.toISOString(),
-            uses_remaining: isUnlimited ? 9999 : Number(plan.usage_limit || 0),
+            uses_remaining: canActivateNow ? monthlyLimit : 0,
             uses_consumed_total: 0,
-            last_payment_status: 'pago',
+            last_payment_status: canActivateNow ? 'pago' : 'pendente',
           });
 
-          return { data: { success: true, subscription: created } };
+          return {
+            data: {
+              success: true,
+              pending_payment: !canActivateNow,
+              subscription: created,
+            },
+          };
         }
 
         if (action === 'cancel' && (payload.subscription_id || payload.customer_id)) {
-          let updated = null;
+          const targets = [];
           if (payload.subscription_id) {
-            updated = await CustomerSubscription.update(payload.subscription_id, {
-              status: 'canceled',
-            });
-          }
-          if (payload.customer_id) {
-            const allSubs = await CustomerSubscription.list('-created_at', 500);
-            const activeForCustomer = (allSubs || []).filter(
-              s =>
-                String(s.customer_id) === String(payload.customer_id) &&
-                s.status === 'active' &&
-                String(s.id) !== String(payload.subscription_id || '')
-            );
-            for (const sub of activeForCustomer) {
-              updated = await CustomerSubscription.update(sub.id, { status: 'canceled' });
+            const sub = await CustomerSubscription.get(payload.subscription_id);
+            if (sub && (!sub.company_id || String(sub.company_id) === String(companyId))) {
+              targets.push(sub);
             }
           }
-          return { data: { success: true, subscription: updated } };
+          if (payload.customer_id) {
+            const custSubs = await CustomerSubscription.filter({
+              company_id: companyId,
+              customer_id: payload.customer_id,
+            });
+            for (const s of custSubs || []) {
+              if (
+                String(s.company_id) === String(companyId) &&
+                String(s.customer_id) === String(payload.customer_id) &&
+                (s.status === 'active' || s.status === 'pending_payment' || s.status === 'overdue') &&
+                !targets.some((t) => String(t.id) === String(s.id))
+              ) {
+                targets.push(s);
+              }
+            }
+          }
+
+          if (targets.length === 0) {
+            return { status: 404, data: { success: false, error: 'NOT_FOUND' } };
+          }
+
+          const canceledAt = new Date().toISOString();
+          let updated = null;
+          let asaasCanceledCount = 0;
+
+          for (const sub of targets) {
+            const asaasSubId = String(sub.asaas_subscription_id || '').trim();
+            if (asaasSubId) {
+              const cancelRes = await fetch('/api/asaas/cancel-subscription', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  ...(actor.access_token ? { Authorization: `Bearer ${actor.access_token}` } : {}),
+                },
+                body: JSON.stringify({
+                  scope: 'customer_subscription',
+                  company_id: sub.company_id || companyId,
+                  customer_subscription_id: sub.id,
+                  asaas_subscription_id: asaasSubId,
+                  subscription_id: asaasSubId,
+                }),
+              });
+              const cancelJson = await cancelRes.json().catch(() => ({}));
+              if (!cancelRes.ok || !cancelJson?.success) {
+                return {
+                  status: cancelRes.status || 502,
+                  data: {
+                    success: false,
+                    error: cancelJson?.error || 'ASAAS_CANCEL_FAILED',
+                    message:
+                      cancelJson?.message ||
+                      'Não foi possível cancelar a assinatura recorrente no Asaas.',
+                  },
+                };
+              }
+              asaasCanceledCount += 1;
+            }
+
+            updated = await CustomerSubscription.update(sub.id, {
+              status: 'canceled',
+              canceled_at: canceledAt,
+            });
+          }
+
+          return {
+            data: {
+              success: true,
+              asaas_canceled: asaasCanceledCount > 0,
+              subscription: updated,
+            },
+          };
         }
 
         if (action === 'mark_payment' && payload.subscription_id) {
-          const updated = await CustomerSubscription.update(payload.subscription_id, {
-            last_payment_status: payload.status || 'pago',
-          });
+          const existing = await CustomerSubscription.get(payload.subscription_id);
+          if (!existing || (existing.company_id && String(existing.company_id) !== String(companyId))) {
+            return { status: 404, data: { success: false, error: 'NOT_FOUND' } };
+          }
+          if (existing.asaas_subscription_id) {
+            return { status: 400, data: { success: false, error: 'AUTOMATIC_BILLING_MANAGED' } };
+          }
+
+          const nextPaymentStatus = payload.status || 'pago';
+          const patch = { last_payment_status: nextPaymentStatus };
+
+          if (nextPaymentStatus === 'pago' && existing.status === 'pending_payment') {
+            const plan = existing.plan_id ? await CustomerPlan.get(existing.plan_id).catch(() => null) : null;
+            const planType = String(plan?.type || existing.plan_type_snapshot || 'limited').toLowerCase();
+            const isUnlimited = planType === 'unlimited';
+            const monthlyLimit = isUnlimited
+              ? 9999
+              : Number(plan?.usage_limit ?? existing.plan_usage_limit_snapshot ?? 0);
+            const now = new Date();
+            const cycleEnd = new Date(now);
+            cycleEnd.setMonth(cycleEnd.getMonth() + 1);
+
+            patch.status = 'active';
+            patch.current_period_start = now.toISOString();
+            patch.current_period_end = cycleEnd.toISOString();
+            patch.current_cycle_start = now.toISOString();
+            patch.current_cycle_end = cycleEnd.toISOString();
+            patch.uses_remaining = monthlyLimit;
+          }
+
+          const updated = await CustomerSubscription.update(payload.subscription_id, patch);
           return { data: { success: true, subscription: updated } };
         }
 
-        return { data: { success: true } };
+        return { status: 400, data: { success: false, error: 'INVALID_ACTION' } };
       }
 
       case 'consumeSubscriptionUse': {
@@ -5695,22 +7703,417 @@ export async function invokeFunction(functionName, payload = {}) {
       }
 
       case 'sendWhatsAppMessage': {
-        try {
-          const res = await fetch('/api/whatsapp/send', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
-          });
-          const json = await res.json().catch(() => ({}));
-          return { data: json };
-        } catch (fetchErr) {
+        const companyId = payload.company_id || (await resolveCompanyId(payload));
+        if (payload.persist === false) {
+          try {
+            const res = await fetch('/api/whatsapp/send', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ ...payload, company_id: companyId }),
+            });
+            const json = await res.json().catch(() => ({}));
+            return { data: json };
+          } catch (fetchErr) {
+            return {
+              data: {
+                ok: false,
+                success: false,
+                error: `Erro ao enviar mensagem via Evolution API: ${fetchErr.message}`,
+              },
+            };
+          }
+        }
+
+        const sendResult = await sendAndPersistWhatsApp({
+          companyId,
+          unitId: payload.unit_id || payload.active_unit_id || null,
+          customerId: payload.customer_id || null,
+          customerName: payload.customer_name || null,
+          appointmentId: payload.appointment_id || null,
+          phone: payload.phone || payload.number || payload.phoneNumber,
+          message: payload.message || payload.message_text,
+          type: payload.type || 'manual',
+          idempotencyKey: payload.idempotency_key || null,
+          customInstance: payload.instance || payload.instanceName || null,
+        });
+        return { data: sendResult };
+      }
+
+      case 'listWhatsAppMessages': {
+        const companyId = payload.company_id || (await resolveCompanyId(payload));
+        if (!companyId) {
+          return { status: 400, data: { success: false, error: 'COMPANY_ID_REQUIRED', messages: [] } };
+        }
+        const actor = await resolveAuditContext(payload, companyId);
+        if (actor.role === 'barbeiro') {
+          return {
+            status: 403,
+            data: { success: false, error: 'FORBIDDEN_ROLE', messages: [] },
+          };
+        }
+
+        const requestedLimit = Math.min(Math.max(Number(payload.limit) || 200, 1), 1000);
+        const rows = await WhatsAppMessage.filter({ company_id: companyId }, '-sent_at', requestedLimit);
+
+        const scoped = await filterRecordsByUnitScope({
+          records: (rows || []).filter((m) => !m.company_id || String(m.company_id) === String(companyId)),
+          companyId,
+          actor,
+          requestedUnitId: payload.active_unit_id || payload.unit_id || null,
+        });
+        if (scoped.forbidden) {
+          return {
+            status: 403,
+            data: { success: false, error: 'FORBIDDEN_UNIT', messages: [] },
+          };
+        }
+
+        let list = scoped.records || [];
+        if (payload.customer_id) {
+          list = list.filter((m) => String(m.customer_id || '') === String(payload.customer_id));
+        }
+        if (payload.appointment_id) {
+          list = list.filter((m) => String(m.appointment_id || '') === String(payload.appointment_id));
+        }
+        if (payload.type) {
+          list = list.filter((m) => String(m.type || '') === String(payload.type));
+        }
+        if (payload.status) {
+          list = list.filter((m) => String(m.status || '') === String(payload.status));
+        }
+
+        list.sort((a, b) => {
+          const ta = new Date(a.sent_at || a.created_at || 0).getTime();
+          const tb = new Date(b.sent_at || b.created_at || 0).getTime();
+          return tb - ta;
+        });
+
+        const limited = list.slice(0, requestedLimit);
+        return {
+          data: {
+            success: true,
+            messages: limited,
+            total: limited.length,
+          },
+        };
+      }
+
+      case 'runLifecycleCampaigns': {
+        const companyId = payload.company_id || (await resolveCompanyId(payload));
+        if (!companyId) {
+          return { status: 400, data: { success: false, error: 'COMPANY_ID_REQUIRED' } };
+        }
+        const actor = await resolveAuditContext(payload, companyId);
+        if (actor.role === 'barbeiro' || actor.role === 'recepcao') {
+          return {
+            status: 403,
+            data: { success: false, error: 'FORBIDDEN_ROLE', message: 'Apenas administradores ou financeiro podem disparar campanhas de lifecycle.' },
+          };
+        }
+
+        const dryRun = Boolean(payload.dry_run);
+        const maxSends = Math.min(Math.max(Number(payload.limit) || 50, 1), 200);
+        const company = await Company.get(companyId).catch(() => null);
+        if (!company) {
+          return { status: 404, data: { success: false, error: 'COMPANY_NOT_FOUND' } };
+        }
+
+        const waSettings = company.whatsapp_settings || {};
+        if (!dryRun && waSettings.enabled === false) {
           return {
             data: {
-              ok: false,
-              error: `Erro ao enviar mensagem via Evolution API: ${fetchErr.message}`,
+              success: true,
+              dry_run: false,
+              skipped_reason: 'WHATSAPP_DISABLED',
+              totals: {},
+              sent: 0,
+              simulated: 0,
+              failed: 0,
+              skipped: 0,
             },
           };
         }
+
+        const campaigns = mergeCampaignsConfig(company.lifecycle_campaigns);
+        const enabledKeys = CAMPAIGN_KEYS.filter((k) => campaigns[k]?.enabled === true);
+        if (enabledKeys.length === 0) {
+          return {
+            data: {
+              success: true,
+              dry_run: dryRun,
+              skipped_reason: 'NO_CAMPAIGNS_ENABLED',
+              totals: {},
+              sent: 0,
+              simulated: 0,
+              failed: 0,
+              skipped: 0,
+            },
+          };
+        }
+
+        const [customersRaw, apptsRaw, subsRaw, consentsRaw, recentMsgsRaw] = await Promise.all([
+          Customer.filter({ company_id: companyId }, '-updated_at', 2000).catch(() => []),
+          Appointment.filter({ company_id: companyId }, '-scheduled_at', 3000).catch(() => []),
+          CustomerSubscription.filter({ company_id: companyId, status: 'active' }, '-created_at', 1000).catch(() => []),
+          entities.CustomerConsent.filter({ company_id: companyId }, '-created_at', 2000).catch(() => []),
+          WhatsAppMessage.filter({ company_id: companyId }, '-sent_at', 1000).catch(() => []),
+        ]);
+
+        const crmSettings = getCrmSettings(company);
+        const activePlanCustomerIds = new Set(
+          (subsRaw || [])
+            .filter((s) => String(s.status || '').toLowerCase() === 'active' && s.customer_id)
+            .map((s) => String(s.customer_id))
+        );
+
+        // Mapa de consentimentos de marketing WhatsApp (LGPD) — chave canônica whatsapp_marketing (+ legado marketing_whatsapp/marketing)
+        const marketingConsentByCust = new Map();
+        for (const c of consentsRaw || []) {
+          if (!c.customer_id) continue;
+          if (normalizeConsentType(c.consent_type) !== 'whatsapp_marketing') continue;
+          const key = String(c.customer_id);
+          const prev = marketingConsentByCust.get(key);
+          if (!prev) {
+            marketingConsentByCust.set(key, c);
+            continue;
+          }
+          const prevTs = getConsentRecordTimestamp(prev);
+          const curTs = getConsentRecordTimestamp(c);
+          const prevRevoked = prev.granted === false || Boolean(prev.revoked_at);
+          const curRevoked = c.granted === false || Boolean(c.revoked_at);
+          if (curTs > prevTs || (curTs === prevTs && curRevoked && !prevRevoked)) {
+            marketingConsentByCust.set(key, c);
+          }
+        }
+
+        // Agrega visitas reais concluídas por cliente para lifecycle preciso
+        const visitsByCustomer = new Map();
+        for (const a of apptsRaw || []) {
+          if (!a.customer_id) continue;
+          const st = String(a.status || '').toLowerCase();
+          if (st !== 'concluido') continue;
+          const cid = String(a.customer_id);
+          const ts = a.completed_at || a.scheduled_at;
+          if (!ts) continue;
+          const ms = new Date(ts).getTime();
+          if (Number.isNaN(ms)) continue;
+          const cur = visitsByCustomer.get(cid) || { count: 0, lastMs: 0, lastIso: null };
+          cur.count += 1;
+          if (ms > cur.lastMs) {
+            cur.lastMs = ms;
+            cur.lastIso = new Date(ms).toISOString();
+          }
+          visitsByCustomer.set(cid, cur);
+        }
+
+        // Histórico recente de mensagens CRM por cliente + tipo para reforçar cooldown
+        const lastMsgByCustAndType = new Map();
+        for (const m of recentMsgsRaw || []) {
+          if (!m.customer_id || !m.type) continue;
+          if (!WA_DELIVERED_STATUSES.has(String(m.status || '').toLowerCase())) continue;
+          const k = `${m.customer_id}::${m.type}`;
+          const ms = new Date(m.sent_at || m.created_at || 0).getTime();
+          if (!Number.isNaN(ms) && ms > (lastMsgByCustAndType.get(k) || 0)) {
+            lastMsgByCustAndType.set(k, ms);
+          }
+        }
+
+        const now = new Date();
+        const nowMs = now.getTime();
+        const nowIso = now.toISOString();
+        const todayBR = new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'America/Sao_Paulo',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        }).format(now);
+        const bookingLink = resolveBookingUrl(company) || (typeof window !== 'undefined' ? window.location.origin : 'https://ocorte.app');
+
+        const totals = {};
+        const preview = [];
+        let processedCount = 0;
+        let sentCount = 0;
+        let simulatedCount = 0;
+        let failedCount = 0;
+        let skippedCount = 0;
+
+        for (const customer of customersRaw || []) {
+          if (processedCount >= maxSends) break;
+          if (customer.company_id && String(customer.company_id) !== String(companyId)) continue;
+
+          // 1. Filtra dados de teste/QA, excluídos e anonimizados
+          if (!isRealCustomer(customer)) {
+            skippedCount += 1;
+            continue;
+          }
+          if (
+            customer.is_anonymized === true ||
+            customer.anonymized_at ||
+            /anonimizado/i.test(String(customer.name || ''))
+          ) {
+            skippedCount += 1;
+            continue;
+          }
+
+          // 2. Respeita opt-out explícito e revogação LGPD de consentimento de marketing
+          if (
+            customer.whatsapp_opt_out === true ||
+            customer.marketing_opt_out === true ||
+            customer.opt_out === true
+          ) {
+            skippedCount += 1;
+            continue;
+          }
+          const consentRow = marketingConsentByCust.get(String(customer.id));
+          if (consentRow && (consentRow.granted === false || consentRow.revoked_at)) {
+            skippedCount += 1;
+            continue;
+          }
+          if (waSettings.require_explicit_marketing_consent === true && (!consentRow || consentRow.granted !== true)) {
+            skippedCount += 1;
+            continue;
+          }
+
+          // 3. Exige telefone WhatsApp válido
+          if (!isValidWhatsAppPhoneForAutomation(customer.phone)) {
+            skippedCount += 1;
+            continue;
+          }
+
+          // 4. Calcula lifecycle real do cliente
+          const visitStats = visitsByCustomer.get(String(customer.id));
+          const totalVisits = visitStats?.count ?? Number(customer.total_appointments || 0);
+          const lastCompletedAt = visitStats?.lastIso || customer.last_completed_at || customer.last_appointment_at || null;
+          const computedLifecycle = computeLifecycleStatus(
+            { ...customer, total_appointments: totalVisits, last_completed_at: lastCompletedAt },
+            crmSettings,
+            now
+          );
+          const enrichedCustomer = {
+            ...customer,
+            total_appointments: totalVisits,
+            last_completed_at: lastCompletedAt,
+            lifecycle_status: computedLifecycle,
+          };
+
+          // 5. Seleciona campanha elegível (primeira_visita ou pickCampaignForCustomer)
+          let campaignKey = null;
+          const firstVisitCfg = campaigns.primeira_visita;
+          if (
+            firstVisitCfg?.enabled &&
+            totalVisits === 1 &&
+            lastCompletedAt &&
+            !customer.lifecycle_campaigns_log?.[CAMPAIGN_TO_LOG_KEY.primeira_visita]
+          ) {
+            const delayHours = Math.max(1, Number(firstVisitCfg.delay_hours) || 2);
+            const elapsedMs = nowMs - new Date(lastCompletedAt).getTime();
+            const alreadySentFirst = lastMsgByCustAndType.has(`${customer.id}::${CAMPAIGN_TO_MSG_TYPE.primeira_visita}`);
+            if (!alreadySentFirst && elapsedMs >= delayHours * 3600000 && elapsedMs <= 72 * 3600000) {
+              campaignKey = 'primeira_visita';
+            }
+          }
+
+          if (!campaignKey) {
+            const candidate = pickCampaignForCustomer(enrichedCustomer, {
+              hasActivePlan: activePlanCustomerIds.has(String(customer.id)),
+            });
+            if (candidate && campaigns[candidate]?.enabled) {
+              campaignKey = candidate;
+            }
+          }
+
+          if (!campaignKey) continue;
+
+          const cfg = campaigns[campaignKey];
+          const msgType = CAMPAIGN_TO_MSG_TYPE[campaignKey];
+          const cooldownDays = Number(cfg.cooldown_days) || (campaignKey === 'primeira_visita' ? 365 : 14);
+
+          // 6. Valida cooldown no log do cliente E no histórico persistido WhatsAppMessage
+          if (isInCooldown(customer, campaignKey, cooldownDays)) {
+            skippedCount += 1;
+            continue;
+          }
+          const lastMsgMs = lastMsgByCustAndType.get(`${customer.id}::${msgType}`);
+          if (lastMsgMs && nowMs - lastMsgMs < cooldownDays * 86400000) {
+            skippedCount += 1;
+            continue;
+          }
+
+          const renderedText = renderLifecycleTemplate(cfg.message, {
+            nome: getFirstName(customer.name),
+            barbearia: company.name || 'Barbearia',
+            link_agendamento: bookingLink,
+          });
+
+          const totalKey = `${campaignKey}_sent`;
+
+          if (dryRun) {
+            totals[totalKey] = (totals[totalKey] || 0) + 1;
+            processedCount += 1;
+            if (preview.length < 25) {
+              preview.push({
+                customer_id: customer.id,
+                customer_name: customer.name,
+                campaign: campaignKey,
+                lifecycle_status: computedLifecycle,
+                message_preview: renderedText,
+              });
+            }
+            continue;
+          }
+
+          const sendRes = await sendAndPersistWhatsApp({
+            companyId,
+            unitId: customer.unit_id || payload.active_unit_id || null,
+            customerId: customer.id,
+            customerName: customer.name,
+            phone: customer.phone,
+            message: renderedText,
+            type: msgType,
+            idempotencyKey: `lifecycle:${companyId}:${customer.id}:${campaignKey}:${todayBR}`,
+          });
+
+          processedCount += 1;
+          if (sendRes.skipped) {
+            skippedCount += 1;
+          } else if (sendRes.status === 'sent') {
+            sentCount += 1;
+            totals[totalKey] = (totals[totalKey] || 0) + 1;
+          } else if (sendRes.status === 'simulated') {
+            simulatedCount += 1;
+            totals[totalKey] = (totals[totalKey] || 0) + 1;
+          } else {
+            failedCount += 1;
+          }
+
+          // Atualiza Customer.lifecycle_campaigns_log para controle persistente de cooldown
+          if (sendRes.status === 'sent' || sendRes.status === 'simulated') {
+            const logKey = CAMPAIGN_TO_LOG_KEY[campaignKey];
+            const nextLog = {
+              ...(customer.lifecycle_campaigns_log || {}),
+              [logKey]: nowIso,
+            };
+            try {
+              await Customer.update(customer.id, {
+                lifecycle_campaigns_log: nextLog,
+                lifecycle_status: computedLifecycle,
+              });
+            } catch (_) {}
+          }
+        }
+
+        return {
+          data: {
+            success: true,
+            dry_run: dryRun,
+            totals,
+            sent: sentCount,
+            simulated: simulatedCount,
+            failed: failedCount,
+            skipped: skippedCount,
+            ...(dryRun ? { preview, eligible_count: processedCount } : {}),
+          },
+        };
       }
 
       case 'logoutWhatsApp': {
@@ -5733,98 +8136,321 @@ export async function invokeFunction(functionName, payload = {}) {
       }
 
       case 'manageConsent': {
-        const companyId = payload.company_id || '2213219d-8f49-4832-b0f4-7a1ccf083d7f';
-        const customerId = payload.customer_id || 'c1199999-9999-4000-8000-000000000001';
-        const allConsents = await entities.CustomerConsent.list('-created_at', 500);
-        let custConsents = allConsents.filter(
-          (c) => String(c.customer_id) === String(customerId) || c.customer_phone === '11999999999'
-        );
-        if (custConsents.length === 0) {
-          const nowIso = new Date().toISOString();
-          custConsents = [
-            { id: `c_${customerId}_1`, company_id: companyId, customer_id: customerId, consent_type: 'whatsapp_marketing', granted: true, granted_at: nowIso, source: 'booking_flow' },
-            { id: `c_${customerId}_2`, company_id: companyId, customer_id: customerId, consent_type: 'automated_reminders', granted: true, granted_at: nowIso, source: 'booking_flow' },
-            { id: `c_${customerId}_3`, company_id: companyId, customer_id: customerId, consent_type: 'email_marketing', granted: false, revoked_at: nowIso, source: 'customer_portal' },
-            { id: `c_${customerId}_4`, company_id: companyId, customer_id: customerId, consent_type: 'post_service_review', granted: true, granted_at: nowIso, source: 'whatsapp_opt_in' },
-            { id: `c_${customerId}_5`, company_id: companyId, customer_id: customerId, consent_type: 'ai_recommendations', granted: true, granted_at: nowIso, source: 'app_onboarding' },
-            { id: `c_${customerId}_6`, company_id: companyId, customer_id: customerId, consent_type: 'data_processing_general', granted: true, granted_at: nowIso, source: 'terms_acceptance' },
-          ];
+        const companyId = payload.company_id || (await resolveCompanyId(payload));
+        const action = String(payload.action || 'list').trim().toLowerCase();
+        const customerId = payload.customer_id ? String(payload.customer_id).trim() : null;
+
+        if (action === 'list') {
+          const criteria = {};
+          if (companyId) criteria.company_id = companyId;
+          if (customerId) criteria.customer_id = customerId;
+          const rows = await entities.CustomerConsent.filter(criteria, '-created_at', 1000);
+          const filtered = (rows || []).filter((c) => {
+            if (companyId && c.company_id && String(c.company_id) !== String(companyId)) return false;
+            if (customerId && String(c.customer_id) !== String(customerId)) return false;
+            return true;
+          });
+          return {
+            data: {
+              success: true,
+              consents: filtered,
+              total: filtered.length,
+            },
+          };
         }
-        return {
-          data: {
-            success: true,
-            consents: custConsents,
-          },
-        };
+
+        if (action === 'check') {
+          if (!customerId || !payload.consent_type) {
+            return { status: 400, data: { success: false, error: 'CUSTOMER_AND_TYPE_REQUIRED' } };
+          }
+          const targetConsentType = normalizeConsentType(payload.consent_type);
+          const rows = await entities.CustomerConsent.filter(
+            { ...(companyId ? { company_id: companyId } : {}), customer_id: customerId },
+            '-created_at',
+            200
+          );
+          const matchingRows = (rows || []).filter(
+            (c) => String(c.customer_id) === String(customerId) && normalizeConsentType(c.consent_type) === targetConsentType
+          );
+          const matched = matchingRows.sort((a, b) => getConsentRecordTimestamp(b) - getConsentRecordTimestamp(a))[0] || null;
+          const granted = Boolean(matched && matched.granted === true && !matched.revoked_at);
+          return {
+            data: {
+              success: true,
+              granted,
+              consent: matched,
+            },
+          };
+        }
+
+        if (action === 'set' || action === 'grant' || action === 'revoke') {
+          const consentType = normalizeConsentType(payload.consent_type);
+          if (!customerId) {
+            return { status: 400, data: { success: false, error: 'CUSTOMER_ID_REQUIRED' } };
+          }
+          if (!VALID_CONSENT_TYPES.has(consentType)) {
+            return { status: 400, data: { success: false, error: 'INVALID_CONSENT_TYPE' } };
+          }
+
+          const granted =
+            action === 'grant' ? true : action === 'revoke' ? false : Boolean(payload.granted);
+          const nowIso = new Date().toISOString();
+          const auditCtx = await resolveAuditContext(payload, companyId);
+          const source = String(
+            payload.source || (payload.customer_token ? 'customer_portal' : 'admin_panel')
+          ).trim();
+          const legalVersion = String(payload.legal_text_version || 'v2026.1').trim();
+
+          const customer = await Customer.get(customerId).catch(() => null);
+          const effectiveCompanyId = customer?.company_id || companyId;
+
+          const existingRows = await entities.CustomerConsent.filter(
+            { ...(effectiveCompanyId ? { company_id: effectiveCompanyId } : {}), customer_id: customerId },
+            '-created_at',
+            200
+          );
+          const matchingExisting = (existingRows || []).filter(
+            (c) => String(c.customer_id) === String(customerId) && normalizeConsentType(c.consent_type) === consentType
+          );
+          const existing =
+            matchingExisting.find((c) => c.consent_type === consentType) ||
+            matchingExisting.sort((a, b) => getConsentRecordTimestamp(b) - getConsentRecordTimestamp(a))[0] ||
+            null;
+
+          let savedConsent = null;
+          if (existing?.id) {
+            savedConsent = await entities.CustomerConsent.update(existing.id, {
+              consent_type: consentType,
+              granted,
+              granted_at: granted ? nowIso : existing.granted_at || null,
+              revoked_at: granted ? null : nowIso,
+              source,
+              ip_address: auditCtx.ip_address,
+              legal_text_version: legalVersion,
+              updated_at: nowIso,
+            });
+            // Sincroniza eventuais registros legados duplicados (ex.: marketing_whatsapp) para não manter estado divergente
+            for (const dup of matchingExisting) {
+              if (dup?.id && String(dup.id) !== String(existing.id)) {
+                await entities.CustomerConsent.update(dup.id, {
+                  consent_type: consentType,
+                  granted,
+                  granted_at: granted ? nowIso : dup.granted_at || null,
+                  revoked_at: granted ? null : nowIso,
+                  source,
+                  ip_address: auditCtx.ip_address,
+                  legal_text_version: legalVersion,
+                  updated_at: nowIso,
+                }).catch(() => null);
+              }
+            }
+          } else {
+            savedConsent = await entities.CustomerConsent.create({
+              company_id: effectiveCompanyId,
+              customer_id: customerId,
+              customer_name: customer?.name || null,
+              customer_phone: customer?.phone || null,
+              customer_email: customer?.email || null,
+              consent_type: consentType,
+              granted,
+              granted_at: granted ? nowIso : null,
+              revoked_at: granted ? null : nowIso,
+              source,
+              ip_address: auditCtx.ip_address,
+              user_agent: typeof navigator !== 'undefined' ? navigator.userAgent : null,
+              legal_text_version: legalVersion,
+              created_at: nowIso,
+              created_date: nowIso,
+            });
+          }
+
+          try {
+            await entities.PrivacyAuditLog.create({
+              action: granted ? 'CONSENT_GRANTED' : 'CONSENT_REVOKED',
+              severity: granted ? 'info' : 'warning',
+              actor_email: auditCtx.email,
+              actor_type: auditCtx.actor_type,
+              company_id: effectiveCompanyId,
+              customer_id: String(customerId),
+              ip_address: auditCtx.ip_address,
+              details: {
+                consent_type: consentType,
+                previous: existing ? Boolean(existing.granted) : null,
+                current: granted,
+                source,
+                legal_text_version: legalVersion,
+              },
+              created_at: nowIso,
+              created_date: nowIso,
+            });
+          } catch (_) {}
+
+          return {
+            data: {
+              success: true,
+              consent: savedConsent,
+            },
+          };
+        }
+
+        return { status: 400, data: { success: false, error: 'INVALID_ACTION' } };
       }
 
       case 'exportCustomerData': {
-        const companyId = payload.company_id || '2213219d-8f49-4832-b0f4-7a1ccf083d7f';
-        const customerId = payload.customer_id || 'c1199999-9999-4000-8000-000000000001';
-        let customer = null;
-        try {
-          customer = await Customer.get(customerId);
-        } catch (_) {}
-        if (!customer) {
-          customer = {
-            id: customerId,
-            company_id: companyId,
-            name: 'Carlos Eduardo Silva',
-            phone: '11999999999',
-            email: 'carlos.silva@exemplo.com',
-            cpf: '***.456.789-**',
-            status: 'active',
+        const companyId = payload.company_id || (await resolveCompanyId(payload));
+        const customerId = payload.customer_id ? String(payload.customer_id).trim() : null;
+        if (!customerId) {
+          return {
+            status: 400,
+            data: { success: false, error: 'CUSTOMER_ID_REQUIRED', message: 'Informe o cliente para exportação.' },
           };
         }
+
+        const customer = await Customer.get(customerId).catch(() => null);
+        if (!customer) {
+          return {
+            status: 404,
+            data: { success: false, error: 'CUSTOMER_NOT_FOUND', message: 'Cliente não encontrado no banco de dados.' },
+          };
+        }
+
+        const effectiveCompanyId = customer.company_id || companyId;
+        if (companyId && customer.company_id && String(customer.company_id) !== String(companyId)) {
+          return {
+            status: 403,
+            data: { success: false, error: 'FORBIDDEN_TENANT', message: 'Cliente pertence a outra empresa.' },
+          };
+        }
+
+        const [rawConsents, rawAppts, rawSubs, rawReviews] = await Promise.all([
+          entities.CustomerConsent.filter({ company_id: effectiveCompanyId, customer_id: customerId }, '-created_at', 200).catch(() => []),
+          Appointment.filter({ company_id: effectiveCompanyId }, '-created_at', 1000).catch(() => []),
+          CustomerSubscription.filter({ company_id: effectiveCompanyId, customer_id: customerId }, '-created_at', 100).catch(() => []),
+          Review.filter({ company_id: effectiveCompanyId }, '-created_at', 200).catch(() => []),
+        ]);
+
+        const customerConsents = (rawConsents || [])
+          .filter((c) => String(c.customer_id) === String(customerId))
+          .map((c) => ({
+            id: c.id,
+            consent_type: c.consent_type,
+            granted: Boolean(c.granted),
+            granted_at: c.granted_at || null,
+            revoked_at: c.revoked_at || null,
+            source: c.source || null,
+            legal_text_version: c.legal_text_version || null,
+          }));
+
+        const cleanCustPhone =
+          customer.status !== 'anonymized' ? String(customer.phone || '').replace(/\D/g, '') : '';
+        const customerAppts = (rawAppts || []).filter((a) => {
+          if (a.customer_id && String(a.customer_id) === String(customerId)) return true;
+          if (!a.customer_id && cleanCustPhone.length >= 8) {
+            const apptPhone = String(a.customer_phone || a.client_phone || '').replace(/\D/g, '');
+            return apptPhone === cleanCustPhone;
+          }
+          return false;
+        });
+
+        const completedCount = customerAppts.filter(
+          (a) => String(a.status || '').toLowerCase() === 'concluido'
+        ).length;
+        const cancelledCount = customerAppts.filter((a) =>
+          ['cancelado', 'canceled', 'cancelled'].includes(String(a.status || '').toLowerCase())
+        ).length;
+        const noShowCount = customerAppts.filter((a) =>
+          ['faltou', 'no_show'].includes(String(a.status || '').toLowerCase())
+        ).length;
+
+        const customerSubs = (rawSubs || [])
+          .filter((s) => String(s.customer_id) === String(customerId))
+          .map((s) => ({
+            id: s.id,
+            plan_name: s.plan_name_snapshot || s.plan_name || null,
+            status: s.status,
+            started_at: s.started_at || s.created_at || null,
+            current_period_end: s.current_period_end || s.current_cycle_end || null,
+            uses_remaining: s.uses_remaining ?? null,
+          }));
+
+        const customerReviews = (rawReviews || [])
+          .filter((r) => r.customer_id && String(r.customer_id) === String(customerId))
+          .map((r) => ({
+            id: r.id,
+            rating: r.rating,
+            comment: r.comment || null,
+            created_at: r.created_at || r.created_date || null,
+          }));
+
         const nowIso = new Date().toISOString();
+        const auditCtx = await resolveAuditContext(payload, effectiveCompanyId);
+
         const packageData = {
           package_id: `pkg_lgpd_${Date.now()}`,
+          package_version: 'LGPD-1.0',
           exported_at: nowIso,
           lgpd_article: 'Art. 18, V - Portabilidade e Acesso aos Dados Pessoais',
           sanitized: true,
-          company_id: companyId,
+          company_id: effectiveCompanyId,
           personal_data: {
             id: customer.id,
-            name: customer.name || 'Carlos Eduardo Silva',
-            phone: customer.phone || '11999999999',
-            email: customer.email || 'carlos.silva@exemplo.com',
-            cpf_masked: customer.cpf ? String(customer.cpf).replace(/^\d{3}/, '***') : '***.456.789-**',
+            name: customer.name || null,
+            phone: customer.phone || null,
+            email: customer.email || null,
+            cpf_masked: maskCpfValue(customer.cpf),
             status: customer.status || 'active',
+            created_at: customer.created_at || null,
           },
-          consents: [
-            { consent_type: 'whatsapp_marketing', granted: true, source: 'booking_flow' },
-            { consent_type: 'automated_reminders', granted: true, source: 'booking_flow' },
-            { consent_type: 'email_marketing', granted: false, source: 'customer_portal' },
-            { consent_type: 'data_processing_general', granted: true, source: 'terms_acceptance' },
-          ],
+          consents: customerConsents,
           appointments_summary: {
-            total_records: 6,
-            completed: 5,
-            cancelled: 1,
+            total_records: customerAppts.length,
+            completed: completedCount,
+            cancelled: cancelledCount,
+            no_show: noShowCount,
           },
+          appointments: customerAppts.map((a) => ({
+            id: a.id,
+            date: a.date || (a.scheduled_at ? String(a.scheduled_at).slice(0, 10) : null),
+            time: a.time || null,
+            service_name: a.service_name || null,
+            professional_name: a.professional_name || null,
+            status: a.status || null,
+            price: Number(a.price || 0),
+          })),
+          subscriptions: customerSubs,
+          reviews: customerReviews,
         };
 
         try {
           await entities.PrivacyAuditLog.create({
             action: 'DATA_EXPORT_REQUESTED',
             severity: 'warning',
-            actor_email: 'pedrojesantos@hotmail.com',
-            actor_type: 'super_admin',
-            company_id: companyId,
+            actor_email: auditCtx.email,
+            actor_type: auditCtx.actor_type,
+            company_id: effectiveCompanyId,
             customer_id: String(customerId),
-            ip_address: '177.84.12.90',
-            details: { package_id: packageData.package_id, format: 'JSON', sanitized: true },
+            ip_address: auditCtx.ip_address,
+            details: {
+              package_id: packageData.package_id,
+              format: 'JSON',
+              sanitized: true,
+              records: {
+                appointments: customerAppts.length,
+                consents: customerConsents.length,
+                subscriptions: customerSubs.length,
+              },
+            },
             created_at: nowIso,
             created_date: nowIso,
           });
           await entities.PrivacyAuditLog.create({
             action: 'DATA_EXPORT_DOWNLOADED',
             severity: 'warning',
-            actor_email: 'pedrojesantos@hotmail.com',
-            actor_type: 'super_admin',
-            company_id: companyId,
+            actor_email: auditCtx.email,
+            actor_type: auditCtx.actor_type,
+            company_id: effectiveCompanyId,
             customer_id: String(customerId),
-            ip_address: '177.84.12.90',
+            ip_address: auditCtx.ip_address,
             details: { package_id: packageData.package_id, format: 'JSON', sanitized: true },
             created_at: nowIso,
             created_date: nowIso,
@@ -5840,19 +8466,49 @@ export async function invokeFunction(functionName, payload = {}) {
       }
 
       case 'anonymizeCustomer': {
-        const companyId = payload.company_id || '2213219d-8f49-4832-b0f4-7a1ccf083d7f';
-        const customerId = payload.customer_id || 'c1199999-9999-4000-8000-000000000001';
+        const companyId = payload.company_id || (await resolveCompanyId(payload));
+        const customerId = payload.customer_id ? String(payload.customer_id).trim() : null;
         const reason = String(payload.reason || '').trim();
+        if (!customerId) {
+          return {
+            status: 400,
+            data: { success: false, error: 'CUSTOMER_ID_REQUIRED', message: 'Selecione um cliente válido.' },
+          };
+        }
         if (!reason) {
           throw new Error('A justificativa para anonimização é obrigatória (LGPD Art. 18).');
         }
+
+        const existingCustomer = await Customer.get(customerId).catch(() => null);
+        if (!existingCustomer) {
+          return {
+            status: 404,
+            data: { success: false, error: 'CUSTOMER_NOT_FOUND', message: 'Cliente não encontrado.' },
+          };
+        }
+        if (companyId && existingCustomer.company_id && String(existingCustomer.company_id) !== String(companyId)) {
+          return {
+            status: 403,
+            data: { success: false, error: 'FORBIDDEN_TENANT', message: 'Cliente pertence a outra empresa.' },
+          };
+        }
+        if (existingCustomer.status === 'anonymized' || existingCustomer.anonymized === true) {
+          return {
+            status: 409,
+            data: { success: false, error: 'ALREADY_ANONYMIZED', message: 'Este titular já foi anonimizado.' },
+          };
+        }
+
+        const effectiveCompanyId = existingCustomer.company_id || companyId;
         const nowIso = new Date().toISOString();
-        const maskedSuffix = String(customerId).slice(-4).toUpperCase();
+        const maskedSuffix = String(customerId).replace(/[^a-z0-9]/gi, '').slice(-6).toUpperCase() || 'ANON';
         const maskedPatch = {
           name: `Titular Anonimizado #${maskedSuffix}`,
           phone: '***-ANONIMIZADO',
-          email: `anon_${maskedSuffix.toLowerCase()}@lgpd.local`,
-          cpf: '***.***.***-**',
+          email: `anon_${maskedSuffix.toLowerCase()}_${Date.now().toString(36)}@lgpd.local`,
+          cpf: null,
+          avatar_url: null,
+          observations: null,
           notes: `Dados anonimizados em ${nowIso.slice(0, 10)}. Motivo: ${reason}`,
           status: 'anonymized',
           anonymized: true,
@@ -5860,21 +8516,89 @@ export async function invokeFunction(functionName, payload = {}) {
           anonymized_at: nowIso,
         };
 
-        const updatedCustomer = { id: customerId, company_id: companyId, ...maskedPatch };
+        // 1. Persiste a anonimização diretamente na tabela customers
+        const persistedCustomer = await Customer.update(customerId, maskedPatch);
+
+        // 2. Mascara PII nos agendamentos vinculados (preservando dados fiscais/financeiros)
+        let appointmentsMasked = 0;
+        try {
+          const allAppts = await Appointment.filter({ company_id: effectiveCompanyId }, '-created_at', 1000);
+          const originalPhoneDigits = String(existingCustomer.phone || '').replace(/\D/g, '');
+          const linkedAppts = (allAppts || []).filter((a) => {
+            if (a.customer_id && String(a.customer_id) === String(customerId)) return true;
+            if (!a.customer_id && originalPhoneDigits.length >= 8) {
+              const apPhone = String(a.customer_phone || a.client_phone || '').replace(/\D/g, '');
+              return apPhone === originalPhoneDigits;
+            }
+            return false;
+          });
+          for (const appt of linkedAppts) {
+            await Appointment.update(appt.id, {
+              customer_name: maskedPatch.name,
+              client_name: maskedPatch.name,
+              customer_phone: maskedPatch.phone,
+              client_phone: maskedPatch.phone,
+              customer_email: maskedPatch.email,
+            });
+            appointmentsMasked += 1;
+          }
+        } catch (apptMaskErr) {
+          console.warn('[anonymizeCustomer] Aviso ao mascarar agendamentos vinculados:', apptMaskErr?.message);
+        }
+
+        // 3. Revoga e mascara PII nos consentimentos vinculados
+        let consentsRevoked = 0;
+        try {
+          const linkedConsents = await entities.CustomerConsent.filter(
+            { ...(effectiveCompanyId ? { company_id: effectiveCompanyId } : {}), customer_id: customerId },
+            '-created_at',
+            200
+          );
+          for (const c of linkedConsents || []) {
+            if (String(c.customer_id) !== String(customerId)) continue;
+            await entities.CustomerConsent.update(c.id, {
+              granted: false,
+              revoked_at: c.revoked_at || nowIso,
+              customer_name: maskedPatch.name,
+              customer_phone: maskedPatch.phone,
+              customer_email: maskedPatch.email,
+            });
+            consentsRevoked += 1;
+          }
+        } catch (consentErr) {
+          console.warn('[anonymizeCustomer] Aviso ao revogar consentimentos vinculados:', consentErr?.message);
+        }
+
+        // 4. Mascara nome do cliente em avaliações vinculadas
+        let reviewsMasked = 0;
+        try {
+          const reviews = await Review.filter({ company_id: effectiveCompanyId }, '-created_at', 200);
+          for (const r of reviews || []) {
+            if (r.customer_id && String(r.customer_id) === String(customerId)) {
+              await Review.update(r.id, { customer_name: maskedPatch.name });
+              reviewsMasked += 1;
+            }
+          }
+        } catch (_) {}
+
+        const auditCtx = await resolveAuditContext(payload, effectiveCompanyId);
 
         try {
           await entities.PrivacyAuditLog.create({
             action: 'DATA_ANONYMIZED',
             severity: 'critical',
-            actor_email: 'pedrojesantos@hotmail.com',
-            actor_type: 'super_admin',
-            company_id: companyId,
+            actor_email: auditCtx.email,
+            actor_type: auditCtx.actor_type,
+            company_id: effectiveCompanyId,
             customer_id: String(customerId),
-            ip_address: '177.84.12.90',
+            ip_address: auditCtx.ip_address,
             details: {
               reason,
               masked_name: maskedPatch.name,
-              fields_removed: ['name', 'phone', 'email', 'cpf'],
+              fields_removed: ['name', 'phone', 'email', 'cpf', 'avatar_url', 'observations'],
+              appointments_masked: appointmentsMasked,
+              consents_revoked: consentsRevoked,
+              reviews_masked: reviewsMasked,
             },
             created_at: nowIso,
             created_date: nowIso,
@@ -5884,11 +8608,15 @@ export async function invokeFunction(functionName, payload = {}) {
         return {
           data: {
             success: true,
-            customer: updatedCustomer,
+            message: `Titular anonimizado permanentemente (${appointmentsMasked} agendamentos e ${consentsRevoked} consentimentos atualizados).`,
+            customer: persistedCustomer || { id: customerId, company_id: effectiveCompanyId, ...maskedPatch },
             masked_name: maskedPatch.name,
             masked_phone: maskedPatch.phone,
+            masked_email: maskedPatch.email,
             reason,
             anonymized_at: nowIso,
+            appointments_masked: appointmentsMasked,
+            consents_revoked: consentsRevoked,
           },
         };
       }

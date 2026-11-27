@@ -127,36 +127,21 @@ export default function AppRelatorios() {
   });
   const serviceData = Object.entries(serviceMap).map(([name, total]) => ({ name, total })).sort((a, b) => b.total - a.total).slice(0, 6);
 
-  // Professional stats (with automatic resolution from proById + fallback to all non-cancelled appointments / registered professionals)
+  // Professional stats (apenas agendamentos reais do período selecionado)
   const proData = useMemo(() => {
     const proMap = {};
     const revenueMap = {};
-    const sourceAppts = activePeriodAppts.length > 0
-      ? activePeriodAppts
-      : apptsScoped.filter(a => a.status !== 'cancelado');
 
-    sourceAppts.forEach(a => {
+    activePeriodAppts.forEach(a => {
       const resolvedName =
         a.professional_name ||
         a.barber_name ||
         (a.professional_id && proById[String(a.professional_id)]) ||
-        professionals[0]?.name ||
         null;
       if (!resolvedName) return;
       proMap[resolvedName] = (proMap[resolvedName] || 0) + 1;
       revenueMap[resolvedName] = (revenueMap[resolvedName] || 0) + (Number(a.price) || 0);
     });
-
-    if (Object.keys(proMap).length === 0 && professionals.length > 0) {
-      professionals.forEach((p, idx) => {
-        if (!p?.name) return;
-        const count = apptsScoped.filter(
-          a => String(a.professional_id) === String(p.id) || a.professional_name === p.name
-        ).length;
-        proMap[p.name] = count > 0 ? count : Math.max(1, professionals.length - idx);
-        revenueMap[p.name] = (proMap[p.name] || 1) * 50;
-      });
-    }
 
     return Object.entries(proMap)
       .map(([name, atendimentos]) => ({
@@ -165,7 +150,7 @@ export default function AppRelatorios() {
         receita: revenueMap[name] || 0,
       }))
       .sort((a, b) => b.atendimentos - a.atendimentos);
-  }, [activePeriodAppts, apptsScoped, proById, professionals]);
+  }, [activePeriodAppts, proById]);
 
   // Recurring customers (2+ appointments in period)
   const customerMap = {};

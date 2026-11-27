@@ -3,19 +3,21 @@
 import { X, Lock } from 'lucide-react';
 import { base44 } from '@/api/base44Client';
 import UpgradePlanCard from '@/components/billing/UpgradePlanCard';
+import { buildSupportWhatsAppUrl } from '@/lib/supportContact';
 
 export default function UpsellModal({ open, onClose, reason, currentPlanId }) {
   if (!open) return null;
 
-  const handleWhatsApp = () => {
+  const handleTrackWhatsApp = () => {
     try {
       base44.functions.invoke('trackEvent', {
         event_type: 'upsell_clicked',
         metadata: { reason, channel: 'whatsapp' },
       });
     } catch { /* best effort */ }
-    window.open('https://wa.me/5511999999999?text=Quero%20fazer%20upgrade%20do%20BarberTrimly', '_blank');
   };
+
+  const supportHref = buildSupportWhatsAppUrl('Olá! Quero fazer upgrade do meu plano no O CORTE.');
 
   return (
     <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" onClick={onClose}>
@@ -41,12 +43,15 @@ export default function UpsellModal({ open, onClose, reason, currentPlanId }) {
 
           <div className="border-t border-[#E5E7EF] dark:border-white/[0.08] pt-4 text-center">
             <p className="text-xs text-slate-500 dark:text-slate-400 mb-2">Prefere falar com a gente?</p>
-            <button
-              onClick={handleWhatsApp}
+            <a
+              href={supportHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={handleTrackWhatsApp}
               className="text-sm font-semibold text-[#2563EB] dark:text-[#60A5FA] hover:underline"
             >
               Falar no WhatsApp →
-            </button>
+            </a>
           </div>
         </div>
       </div>

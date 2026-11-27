@@ -15,6 +15,7 @@ import {
 import { handleTestConnection } from './src/server/asaasTestConnectionHandler.js';
 import { handleMasterCreateCompany } from './src/server/masterCompanyHandler.js';
 import { handleWhatsAppUnifiedAction } from './src/server/evolutionWhatsAppHandler.js';
+import { handleWhatsAppRemindersCron } from './src/server/whatsappAutomation.js';
 import { handleAsaasWebhook } from './src/api/asaasWebhook.js';
 
 function asaasApiDevPlugin() {
@@ -58,6 +59,20 @@ function asaasApiDevPlugin() {
           }
         }
 
+        if (url === '/api/client-ip' && req.method === 'GET') {
+          const forwarded = req.headers?.['x-forwarded-for'] || '';
+          const realIp = req.headers?.['x-real-ip'] || '';
+          const firstForwarded = String(forwarded).split(',')[0].trim();
+          const remoteAddr = req.socket?.remoteAddress || '';
+          const ip = firstForwarded || String(realIp).trim() || String(remoteAddr).replace(/^::ffff:/, '').trim() || null;
+          res.writeHead(200, {
+            'Content-Type': 'application/json',
+            'Cache-Control': 'no-store',
+          });
+          res.end(JSON.stringify({ ip }));
+          return;
+        }
+
         if (url === '/api/asaas/cancel-subscription' && (req.method === 'POST' || req.method === 'DELETE')) {
           try {
             let bodyStr = '';
@@ -69,7 +84,10 @@ function asaasApiDevPlugin() {
               const result = await handleCancelAsaasSubscription(
                 {
                   ...parsedBody,
+                  scope: parsedBody.scope || query.scope,
                   company_id: parsedBody.company_id || parsedBody.companyId || query.company_id || query.companyId,
+                  customer_subscription_id: parsedBody.customer_subscription_id || parsedBody.customerSubscriptionId || query.customer_subscription_id,
+                  asaas_subscription_id: parsedBody.asaas_subscription_id || parsedBody.asaasSubscriptionId || query.asaas_subscription_id,
                   subscription_id: parsedBody.subscription_id || parsedBody.subscriptionId || query.subscription_id || query.subscriptionId,
                   email: parsedBody.email || query.email,
                 },
@@ -255,6 +273,27 @@ function asaasApiDevPlugin() {
           return;
         }
 
+        if (url === '/api/cron/whatsapp-reminders' && (req.method === 'GET' || req.method === 'POST')) {
+          let bodyStr = '';
+          req.on('data', (chunk) => { bodyStr += chunk; });
+          req.on('end', async () => {
+            let parsed = {};
+            try { if (bodyStr) parsed = JSON.parse(bodyStr); } catch (_) {}
+            const result = await handleWhatsAppRemindersCron({
+              method: req.method,
+              headers: req.headers,
+              query,
+              body: parsed,
+            });
+            res.writeHead(result.status || 200, {
+              'Content-Type': 'application/json',
+              'Cache-Control': 'no-store',
+            });
+            res.end(JSON.stringify(result.body || result));
+          });
+          return;
+        }
+
         next();
       });
     },
@@ -277,6 +316,17 @@ function asaasApiDevPlugin() {
           return;
         }
 
+        if (url === '/api/client-ip' && req.method === 'GET') {
+          const forwarded = req.headers?.['x-forwarded-for'] || '';
+          const realIp = req.headers?.['x-real-ip'] || '';
+          const firstForwarded = String(forwarded).split(',')[0].trim();
+          const remoteAddr = req.socket?.remoteAddress || '';
+          const ip = firstForwarded || String(realIp).trim() || String(remoteAddr).replace(/^::ffff:/, '').trim() || null;
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify({ ip }));
+          return;
+        }
+
         if (url === '/api/asaas/cancel-subscription' && (req.method === 'POST' || req.method === 'DELETE')) {
           let bodyStr = '';
           req.on('data', (chunk) => { bodyStr += chunk; });
@@ -287,7 +337,10 @@ function asaasApiDevPlugin() {
             const result = await handleCancelAsaasSubscription(
               {
                 ...parsedBody,
+                scope: parsedBody.scope || query.scope,
                 company_id: parsedBody.company_id || parsedBody.companyId || query.company_id || query.companyId,
+                customer_subscription_id: parsedBody.customer_subscription_id || parsedBody.customerSubscriptionId || query.customer_subscription_id,
+                asaas_subscription_id: parsedBody.asaas_subscription_id || parsedBody.asaasSubscriptionId || query.asaas_subscription_id,
                 subscription_id: parsedBody.subscription_id || parsedBody.subscriptionId || query.subscription_id || query.subscriptionId,
                 email: parsedBody.email || query.email,
               },
@@ -406,6 +459,27 @@ function asaasApiDevPlugin() {
             res.writeHead(result.status || 200, {
               'Content-Type': 'application/json',
               'Access-Control-Allow-Origin': '*',
+            });
+            res.end(JSON.stringify(result.body || result));
+          });
+          return;
+        }
+
+        if (url === '/api/cron/whatsapp-reminders' && (req.method === 'GET' || req.method === 'POST')) {
+          let bodyStr = '';
+          req.on('data', (chunk) => { bodyStr += chunk; });
+          req.on('end', async () => {
+            let parsed = {};
+            try { if (bodyStr) parsed = JSON.parse(bodyStr); } catch (_) {}
+            const result = await handleWhatsAppRemindersCron({
+              method: req.method,
+              headers: req.headers,
+              query,
+              body: parsed,
+            });
+            res.writeHead(result.status || 200, {
+              'Content-Type': 'application/json',
+              'Cache-Control': 'no-store',
             });
             res.end(JSON.stringify(result.body || result));
           });

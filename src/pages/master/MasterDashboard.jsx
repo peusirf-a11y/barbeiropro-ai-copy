@@ -5,7 +5,6 @@ import { SpotlightCard } from '@/components/motion/MotionPrimitives';
 import MasterCriticalAlerts from '@/components/master/MasterCriticalAlerts';
 import MasterMetrics from '@/components/master/MasterMetrics';
 import SystemAlertsList from '@/components/master/SystemAlertsList';
-import PlatformFeatures from '@/components/master/PlatformFeatures';
 import MasterActivityFeed from '@/components/master/feed/MasterActivityFeed';
 
 export default function MasterDashboard() {
@@ -52,7 +51,6 @@ export default function MasterDashboard() {
       <MasterMetrics />
       <MasterActivityFeed />
       <SystemAlertsList />
-      <PlatformFeatures />
     </div>
   );
 }

@@ -26,7 +26,7 @@ export default function RetentionCampaignsCard({ companyId, customers = [] }) {
     const crmTypes = new Set(Object.values(CAMPAIGN_TO_MSG_TYPE));
     for (const msg of recentMessages) {
       if (!crmTypes.has(msg.type)) continue;
-      if (msg.status === 'erro') continue;
+      if (msg.status === 'failed' || msg.status === 'erro') continue;
       if (msg.sent_at && msg.sent_at < sinceISO) continue;
       const key = Object.keys(CAMPAIGN_TO_MSG_TYPE).find((k) => CAMPAIGN_TO_MSG_TYPE[k] === msg.type);
       if (!key) continue;

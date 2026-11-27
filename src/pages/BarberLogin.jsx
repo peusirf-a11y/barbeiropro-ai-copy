@@ -8,6 +8,7 @@ import BrandMark from '@/components/BrandMark';
 import { useTheme } from '@/theme/ThemeProvider';
 import { AlertCircle, ShieldAlert, Loader2, Lock, Mail, Eye, EyeOff, ArrowRight, X, MessageCircle } from 'lucide-react';
 import { setRbacCookie } from '@/lib/rbacCookie';
+import { buildSupportWhatsAppUrl, SUPPORT_EMAIL } from '@/lib/supportContact';
 
 const BLOCKED_STORAGE_KEY = 'ocorte_blocked_account_notice';
 
@@ -246,14 +247,14 @@ export default function BarberLogin() {
                       </p>
                       <div className="pt-1 flex flex-wrap items-center gap-2">
                         <a
-                          href="mailto:suporte@ocorte.app?subject=Regulariza%C3%A7%C3%A3o%20de%20Conta%20-%20O%20CORTE"
+                          href={`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent('Regularização de Conta - O CORTE')}`}
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition-colors"
                         >
                           <Mail className="w-3.5 h-3.5" strokeWidth={1.75} />
-                          suporte@ocorte.app
+                          {SUPPORT_EMAIL}
                         </a>
                         <a
-                          href="https://wa.me/5511999999999?text=Ol%C3%A1%2C%20preciso%20de%20suporte%20sobre%20o%20bloqueio%20da%20minha%20conta%20no%20O%20CORTE."
+                          href={buildSupportWhatsAppUrl('Olá, preciso de suporte sobre o bloqueio da minha conta no O CORTE.')}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors"

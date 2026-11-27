@@ -5,9 +5,9 @@
 import AppLayout from '@/components/layout/AppLayout';
 import AppPageHeader from '@/components/app/AppPageHeader';
 import { base44 } from '@/api/base44Client';
-import { useQuery, useMutation } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '@/lib/AuthContext';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { Shield, Download, UserX, Search, Clock, CheckCircle2, XCircle, AlertTriangle, ChevronDown, ChevronUp, FileText, Cookie } from 'lucide-react';
 import CookiePreferencesModal from '@/components/cookies/CookiePreferencesModal';
 import { getConsentState, COOKIE_CATEGORIES, hasConsent } from '@/lib/cookieConsent';
@@ -108,7 +108,8 @@ function CookiesTab({ onOpenModal }) {
 export default function AppPrivacidade() {
   const { user } = useAuth();
   const { toast } = useToast();
-  const [searchPhone, setSearchPhone] = useState('11999999999');
+  const queryClient = useQueryClient();
+  const [searchPhone, setSearchPhone] = useState('');
   const [selectedCustomerId, setSelectedCustomerId] = useState(null);
   const [activeTab, setActiveTab] = useState('logs');
   const [expandedLog, setExpandedLog] = useState(null);
@@ -133,17 +134,37 @@ export default function AppPrivacidade() {
     enabled: !!company?.id,
   });
 
-  const cleanSearchPhone = String(searchPhone || '').replace(/\D/g, '');
-
-  // Busca cliente por telefone
-  const { data: foundCustomers = [], isFetching: searching } = useQuery({
-    queryKey: ['customer-search-privacy', company?.id, cleanSearchPhone],
-    queryFn: () => base44.entities.Customer.filter({
-      ...(company?.id ? { company_id: company.id } : {}),
-      phone: cleanSearchPhone || '11999999999',
+  // Total real de consentimentos registrados da empresa
+  const { data: companyConsentsData } = useQuery({
+    queryKey: ['company-consents', company?.id],
+    queryFn: () => base44.functions.invoke('manageConsent', {
+      action: 'list',
+      company_id: company?.id,
     }),
-    enabled: cleanSearchPhone.length >= 4 || cleanSearchPhone.length === 0,
+    enabled: !!company?.id,
   });
+  const totalCompanyConsents = companyConsentsData?.data?.total ?? (companyConsentsData?.data?.consents?.length || 0);
+
+  // Clientes reais da barbearia (sem telefone hardcoded nem cliente fictício)
+  const { data: companyCustomers = [], isFetching: searching } = useQuery({
+    queryKey: ['customer-search-privacy', company?.id],
+    queryFn: () => base44.entities.Customer.filter({ company_id: company.id }, '-created_date', 200),
+    enabled: !!company?.id,
+  });
+
+  const cleanSearchTerm = String(searchPhone || '').trim().toLowerCase();
+  const cleanSearchDigits = String(searchPhone || '').replace(/\D/g, '');
+
+  const foundCustomers = useMemo(() => {
+    if (!cleanSearchTerm) return companyCustomers.slice(0, 15);
+    return companyCustomers.filter((c) => {
+      const nameMatch = String(c.name || '').toLowerCase().includes(cleanSearchTerm);
+      const emailMatch = String(c.email || '').toLowerCase().includes(cleanSearchTerm);
+      const phoneDigits = String(c.phone || '').replace(/\D/g, '');
+      const phoneMatch = cleanSearchDigits.length > 0 && phoneDigits.includes(cleanSearchDigits);
+      return nameMatch || emailMatch || phoneMatch;
+    }).slice(0, 25);
+  }, [companyCustomers, cleanSearchTerm, cleanSearchDigits]);
 
   useEffect(() => {
     if (foundCustomers.length > 0) {
@@ -151,8 +172,15 @@ export default function AppPrivacidade() {
       if (!stillValid) {
         setSelectedCustomerId(foundCustomers[0].id);
       }
+    } else if (selectedCustomerId) {
+      setSelectedCustomerId(null);
     }
   }, [foundCustomers, selectedCustomerId]);
+
+  const selectedCustomer = useMemo(
+    () => foundCustomers.find((c) => c.id === selectedCustomerId) || null,
+    [foundCustomers, selectedCustomerId]
+  );
 
   // Consentimentos do cliente selecionado
   const { data: consentsData, isLoading: loadingConsents } = useQuery({
@@ -166,12 +194,70 @@ export default function AppPrivacidade() {
   });
   const consents = consentsData?.data?.consents || [];
 
+  const consentsByType = useMemo(() => {
+    const normalizeType = (t) => {
+      const raw = String(t || '').trim().toLowerCase();
+      if (raw === 'marketing_whatsapp' || raw === 'marketing') return 'whatsapp_marketing';
+      return raw;
+    };
+    const getTs = (row) => {
+      const raw = row?.updated_at || row?.revoked_at || row?.granted_at || row?.created_at || row?.created_date;
+      const ms = raw ? new Date(raw).getTime() : 0;
+      return Number.isNaN(ms) ? 0 : ms;
+    };
+    const map = {};
+    for (const c of consents) {
+      const key = normalizeType(c.consent_type);
+      if (!key) continue;
+      if (!map[key] || getTs(c) >= getTs(map[key])) {
+        map[key] = c;
+      }
+    }
+    return map;
+  }, [consents]);
+
+  // Conceder / revogar consentimento real
+  const consentMutation = useMutation({
+    mutationFn: async ({ customerId, consentType, granted }) => {
+      const res = await base44.functions.invoke('manageConsent', {
+        action: 'set',
+        company_id: company?.id,
+        customer_id: customerId,
+        consent_type: consentType,
+        granted,
+        source: 'admin_panel',
+      });
+      if (res?.error || !res?.data?.success) {
+        throw new Error(res?.data?.error || res?.error || 'Falha ao atualizar consentimento');
+      }
+      return res;
+    },
+    onSuccess: (_, vars) => {
+      queryClient.invalidateQueries({ queryKey: ['consents', company?.id, vars.customerId] });
+      queryClient.invalidateQueries({ queryKey: ['company-consents', company?.id] });
+      queryClient.invalidateQueries({ queryKey: ['privacy-audit-logs', company?.id] });
+      toast({
+        title: vars.granted ? 'Consentimento concedido' : 'Consentimento revogado',
+        description: CONSENT_LABELS[vars.consentType] || vars.consentType,
+      });
+    },
+    onError: (err) => {
+      toast({ title: 'Erro ao atualizar consentimento', description: err?.message, variant: 'destructive' });
+    },
+  });
+
   // Exportar dados
   const exportMutation = useMutation({
-    mutationFn: (customerId) => base44.functions.invoke('exportCustomerData', {
-      company_id: company?.id,
-      customer_id: customerId,
-    }),
+    mutationFn: async (customerId) => {
+      const res = await base44.functions.invoke('exportCustomerData', {
+        company_id: company?.id,
+        customer_id: customerId,
+      });
+      if (res?.error || !res?.data?.success) {
+        throw new Error(res?.data?.error || res?.error || 'Falha ao exportar dados do cliente.');
+      }
+      return res;
+    },
     onSuccess: (res) => {
       const data = res?.data?.data;
       if (!data) return;
@@ -185,9 +271,10 @@ export default function AppPrivacidade() {
       a.click();
       document.body.removeChild(a);
       setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      queryClient.invalidateQueries({ queryKey: ['privacy-audit-logs', company?.id] });
       toast({ title: 'Exportação concluída', description: 'Arquivo JSON baixado com sucesso.' });
     },
-    onError: () => toast({ title: 'Erro na exportação', variant: 'destructive' }),
+    onError: (err) => toast({ title: 'Erro na exportação', description: err?.message, variant: 'destructive' }),
   });
 
   // Anonimizar cliente
@@ -213,8 +300,11 @@ export default function AppPrivacidade() {
     },
     onSuccess: (res) => {
       setAnonymizeError('');
+      queryClient.invalidateQueries({ queryKey: ['privacy-audit-logs', company?.id] });
+      queryClient.invalidateQueries({ queryKey: ['customer-search-privacy', company?.id] });
+      queryClient.invalidateQueries({ queryKey: ['company-consents', company?.id] });
+      queryClient.invalidateQueries({ queryKey: ['consents'] });
       toast({ title: 'Cliente anonimizado', description: res?.data?.message });
-      setSelectedCustomerId(null);
       setSearchPhone('');
     },
     onError: (err) => {
@@ -276,7 +366,7 @@ export default function AppPrivacidade() {
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6">
           {[
             { label: 'Logs de auditoria', value: privacyLogs.length },
-            { label: 'Consentimentos', value: '-' },
+            { label: 'Consentimentos', value: totalCompanyConsents },
             { label: 'Exportações', value: privacyLogs.filter(l => l.action === 'DATA_EXPORT_REQUESTED').length },
             { label: 'Anonimizações', value: privacyLogs.filter(l => l.action === 'DATA_ANONYMIZED').length },
           ].map(s => (
@@ -360,49 +450,44 @@ export default function AppPrivacidade() {
             <div className="rounded-2xl border border-white/10 bg-white/[0.025] backdrop-blur-xl p-5 shadow-[0_8px_24px_rgba(0,0,0,0.35)]">
               <h3 className="font-bold text-white mb-3 flex items-center gap-2">
                 <Search className="w-4 h-4 text-white/50" />
-                Buscar cliente por telefone
+                Buscar cliente por nome, e-mail ou telefone
               </h3>
               <input
                 type="text"
-                placeholder="Ex: 11999999999"
+                placeholder="Digite nome, e-mail ou telefone do cliente"
                 value={searchPhone}
                 onChange={e => setSearchPhone(e.target.value)}
                 className="w-full px-3 py-2.5 border border-white/10 bg-white/[0.03] rounded-lg text-sm text-white placeholder:text-white/30"
               />
-              <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-white/60">
-                <span>Titulares cadastrados:</span>
-                <button
-                  type="button"
-                  onClick={() => setSearchPhone('11999999999')}
-                  className="px-2 py-0.5 rounded-md bg-blue-400/15 text-[#93C5FD] border border-blue-400/30 font-mono hover:bg-blue-400/25 cursor-pointer"
-                >
-                  11999999999 (Carlos Eduardo Silva)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSearchPhone('11988887777')}
-                  className="px-2 py-0.5 rounded-md bg-white/8 text-white/75 border border-white/15 font-mono hover:bg-white/15 cursor-pointer"
-                >
-                  11988887777 (Marcos Vinicius)
-                </button>
-              </div>
-              {searching && <p className="text-xs text-white/40 mt-2">Buscando…</p>}
+              {searching && <p className="text-xs text-white/40 mt-2">Carregando clientes…</p>}
               {foundCustomers.length > 0 && (
-                <div className="mt-3 space-y-2">
-                  {foundCustomers.map(c => (
-                    <div key={c.id} className={`flex items-center justify-between gap-3 p-3 rounded-xl border cursor-pointer transition-all ${selectedCustomerId === c.id ? 'border-blue-400/40 bg-blue-400/10' : 'border-white/8 hover:border-white/15'}`}
-                      onClick={() => setSelectedCustomerId(c.id)}>
-                      <div>
-                        <div className="font-semibold text-sm text-white">{c.name}</div>
-                        <div className="text-xs text-white/55">{c.phone} · {c.total_appointments || 0} agendamentos</div>
+                <div className="mt-3 space-y-2 max-h-64 overflow-y-auto pr-1">
+                  {foundCustomers.map(c => {
+                    const isAnon = Boolean(c.anonymized || c.status === 'anonymized');
+                    return (
+                      <div key={c.id} className={`flex items-center justify-between gap-3 p-3 rounded-xl border cursor-pointer transition-all ${selectedCustomerId === c.id ? 'border-blue-400/40 bg-blue-400/10' : 'border-white/8 hover:border-white/15'}`}
+                        onClick={() => { setSelectedCustomerId(c.id); setExportedPackage(null); }}>
+                        <div>
+                          <div className="font-semibold text-sm text-white flex items-center gap-2">
+                            <span>{c.name}</span>
+                            {isAnon && (
+                              <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-red-400/15 text-red-300 ring-1 ring-red-400/30">
+                                Anonimizado
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs text-white/55">{c.phone || 'Sem telefone'} · {c.total_appointments || 0} agendamentos</div>
+                        </div>
+                        {selectedCustomerId === c.id && <CheckCircle2 className="w-4 h-4 text-[#93C5FD]" />}
                       </div>
-                      {selectedCustomerId === c.id && <CheckCircle2 className="w-4 h-4 text-[#93C5FD]" />}
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
-              {searchPhone.length >= 8 && !searching && foundCustomers.length === 0 && (
-                <p className="text-xs text-white/40 mt-2">Nenhum cliente encontrado.</p>
+              {!searching && foundCustomers.length === 0 && (
+                <p className="text-xs text-white/40 mt-3">
+                  {cleanSearchTerm ? 'Nenhum cliente encontrado para esta busca.' : 'Nenhum cliente cadastrado nesta barbearia ainda.'}
+                </p>
               )}
             </div>
 
@@ -410,31 +495,53 @@ export default function AppPrivacidade() {
               <>
                 {/* Consentimentos */}
                 <div className="rounded-2xl border border-white/10 bg-white/[0.025] backdrop-blur-xl p-5 shadow-[0_8px_24px_rgba(0,0,0,0.35)]">
-                  <h3 className="font-bold text-white mb-4">Consentimentos registrados</h3>
+                  <div className="flex items-center justify-between gap-2 mb-4">
+                    <h3 className="font-bold text-white">Consentimentos registrados</h3>
+                    <span className="text-xs text-white/45">{consents.length} registro(s)</span>
+                  </div>
                   {loadingConsents ? (
                     <p className="text-sm text-white/40">Carregando…</p>
-                  ) : consents.length === 0 ? (
-                    <p className="text-sm text-white/40">Nenhum consentimento registrado para este cliente.</p>
                   ) : (
                     <div className="space-y-2">
-                      {consents.map(c => (
-                        <div key={c.id} className="flex items-center justify-between gap-3 py-2 border-b border-white/6 last:border-b-0">
-                          <div>
-                            <div className="text-sm font-semibold text-white">{CONSENT_LABELS[c.consent_type] || c.consent_type}</div>
-                            <div className="text-xs text-white/55">
-                              {c.granted ? (
-                                <span className="text-emerald-300">Concedido em {c.granted_at ? format(new Date(c.granted_at), "dd/MM/yyyy HH:mm") : '—'}</span>
-                              ) : (
-                                <span className="text-red-300">Revogado {c.revoked_at ? format(new Date(c.revoked_at), "dd/MM/yyyy HH:mm") : ''}</span>
-                              )}
-                              {c.source && <span className="ml-2 opacity-60">via {c.source}</span>}
+                      {Object.entries(CONSENT_LABELS).map(([typeKey, label]) => {
+                        const existing = consentsByType[typeKey];
+                        const isGranted = Boolean(existing?.granted && !existing?.revoked_at);
+                        return (
+                          <div key={typeKey} className="flex items-center justify-between gap-3 py-2.5 border-b border-white/6 last:border-b-0">
+                            <div className="min-w-0">
+                              <div className="text-sm font-semibold text-white">{label}</div>
+                              <div className="text-xs text-white/55">
+                                {existing ? (
+                                  isGranted ? (
+                                    <span className="text-emerald-300">Concedido em {existing.granted_at ? format(new Date(existing.granted_at), "dd/MM/yyyy HH:mm") : '—'}</span>
+                                  ) : (
+                                    <span className="text-red-300">Revogado {existing.revoked_at ? format(new Date(existing.revoked_at), "dd/MM/yyyy HH:mm") : ''}</span>
+                                  )
+                                ) : (
+                                  <span className="text-white/40">Ainda não registrado</span>
+                                )}
+                                {existing?.source && <span className="ml-2 opacity-60">via {existing.source}</span>}
+                              </div>
                             </div>
+                            <button
+                              type="button"
+                              disabled={consentMutation.isPending || Boolean(selectedCustomer?.anonymized || selectedCustomer?.status === 'anonymized')}
+                              onClick={() => consentMutation.mutate({
+                                customerId: selectedCustomerId,
+                                consentType: typeKey,
+                                granted: !isGranted,
+                              })}
+                              className={`text-xs font-semibold px-3 py-1.5 rounded-lg border transition-colors flex-shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                                isGranted
+                                  ? 'bg-emerald-400/15 text-emerald-200 border-emerald-400/30 hover:bg-red-400/15 hover:text-red-200 hover:border-red-400/30'
+                                  : 'bg-white/[0.04] text-white/75 border-white/15 hover:bg-blue-400/15 hover:text-[#93C5FD] hover:border-blue-400/30'
+                              }`}
+                            >
+                              {isGranted ? 'Revogar' : 'Conceder'}
+                            </button>
                           </div>
-                          {c.granted
-                            ? <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0" />
-                            : <XCircle className="w-4 h-4 text-red-300 flex-shrink-0" />}
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -501,15 +608,18 @@ export default function AppPrivacidade() {
                     <button
                       type="button"
                       onClick={() => {
-                        const customer = foundCustomers.find(c => c.id === selectedCustomerId);
-                        if (customer) handleAnonymize(customer);
+                        if (selectedCustomer) handleAnonymize(selectedCustomer);
                       }}
-                      disabled={isJustificationEmpty || anonymizeMutation.isPending}
-                      aria-disabled={isJustificationEmpty || anonymizeMutation.isPending}
+                      disabled={isJustificationEmpty || anonymizeMutation.isPending || Boolean(selectedCustomer?.anonymized || selectedCustomer?.status === 'anonymized')}
+                      aria-disabled={isJustificationEmpty || anonymizeMutation.isPending || Boolean(selectedCustomer?.anonymized || selectedCustomer?.status === 'anonymized')}
                       className="flex-1 flex items-center justify-center gap-2 px-4 py-3 bg-red-400/12 text-red-300 ring-1 ring-red-400/25 rounded-xl text-sm font-semibold hover:bg-red-400/20 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       <UserX className="w-4 h-4" />
-                      {anonymizeMutation.isPending ? 'Anonimizando…' : 'Anonimizar cliente'}
+                      {selectedCustomer?.anonymized || selectedCustomer?.status === 'anonymized'
+                        ? 'Titular Anonimizado'
+                        : anonymizeMutation.isPending
+                          ? 'Anonimizando…'
+                          : 'Anonimizar cliente'}
                     </button>
                   </div>
 

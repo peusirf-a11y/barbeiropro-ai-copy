@@ -119,6 +119,8 @@ export async function handleGetWhatsAppStatus(customInstance, companyId) {
 
   instanceName = instanceName || 'ocorte';
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
   try {
     const res = await fetch(`${baseUrl}/instance/connectionState/${encodeURIComponent(instanceName)}`, {
       method: 'GET',
@@ -126,7 +128,9 @@ export async function handleGetWhatsAppStatus(customInstance, companyId) {
         'Content-Type': 'application/json',
         'apikey': apiKey,
       },
+      signal: controller.signal,
     });
+    clearTimeout(timer);
 
     if (res.status === 404) {
       return {
@@ -180,13 +184,14 @@ export async function handleGetWhatsAppStatus(customInstance, companyId) {
       },
     };
   } catch (err) {
+    clearTimeout(timer);
     return {
       status: 200,
       body: {
         success: false,
         connected: false,
         state: 'error',
-        error: `Não foi possível conectar à VPS da Evolution API: ${err.message}`,
+        error: `Não foi possível conectar à VPS da Evolution API: ${err?.name === 'AbortError' ? 'Tempo limite excedido' : err.message}`,
       },
     };
   }
@@ -387,10 +392,18 @@ export async function handleSendWhatsAppMessage({ phone, message, customInstance
   }
 
   const normalizedPhone = normalizeWhatsAppNumber(phone);
-  if (!normalizedPhone) {
+  if (!normalizedPhone || normalizedPhone.length < 12) {
     return {
       status: 400,
       body: { success: false, error: 'Número de telefone inválido para envio via WhatsApp.' },
+    };
+  }
+
+  const safeMessage = String(message || '').trim().slice(0, 4000);
+  if (!safeMessage) {
+    return {
+      status: 400,
+      body: { success: false, error: 'Mensagem vazia não pode ser enviada.' },
     };
   }
 
@@ -410,15 +423,20 @@ export async function handleSendWhatsAppMessage({ phone, message, customInstance
     'apikey': apiKey,
   };
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+
   try {
     const res = await fetch(`${baseUrl}/message/sendText/${encodeURIComponent(instance)}`, {
       method: 'POST',
       headers,
       body: JSON.stringify({
         number: normalizedPhone,
-        text: message,
+        text: safeMessage,
       }),
+      signal: controller.signal,
     });
+    clearTimeout(timer);
 
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -434,11 +452,12 @@ export async function handleSendWhatsAppMessage({ phone, message, customInstance
       body: { success: true, simulated: false, response: data },
     };
   } catch (err) {
+    clearTimeout(timer);
     return {
       status: 500,
       body: {
         success: false,
-        error: `Erro ao disparar mensagem para a Evolution API: ${err.message}`,
+        error: `Erro ao disparar mensagem para a Evolution API: ${err?.name === 'AbortError' ? 'Tempo limite excedido (instância offline ou lenta)' : err.message}`,
       },
     };
   }

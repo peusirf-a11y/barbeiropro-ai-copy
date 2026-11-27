@@ -54,8 +54,8 @@ export default function AppCaixaAuditoria() {
     return m;
   }, [units]);
 
-  // Fetch eventos (sempre via backend para enforcement)
-  const { data: events = [], isLoading: loadingEvents } = useQuery({
+  // Fetch eventos + sumário real (sempre via backend para enforcement)
+  const { data: auditData, isLoading: loadingEvents } = useQuery({
     queryKey: ['cash-audit', companyId, activeUnitId, from?.toISOString(), to?.toISOString(), actor, action],
     queryFn: async () => {
       const res = await base44.functions.invoke('getCashAudit', {
@@ -66,11 +66,19 @@ export default function AppCaixaAuditoria() {
         action: action || undefined,
       });
       if (!res?.data?.success) throw new Error(res?.data?.error || 'Falha ao buscar auditoria');
-      return res.data.events || [];
+      return {
+        events: res.data.events || [],
+        summary: res.data.summary || null,
+      };
     },
     enabled: !!companyId && can('view_audit'),
     staleTime: 30_000,
   });
+
+  const events = auditData?.events || [];
+  const summary = auditData?.summary || null;
+  const fmtBRL = (v) =>
+    Number(v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
   if (loadingCompany || loadingPerms) return <AppLayout><SkeletonPage /></AppLayout>;
 
@@ -97,6 +105,39 @@ export default function AppCaixaAuditoria() {
           action={action} setAction={setAction}
           teamEmails={teamEmails}
         />
+
+        {summary && (
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-5">
+            <div className="rounded-xl border border-white/10 bg-white/[0.025] p-3.5">
+              <div className="text-[11px] text-white/55">Entradas</div>
+              <div className="text-lg font-black text-emerald-300 mt-0.5">{fmtBRL(summary.total_entries)}</div>
+              <div className="text-[10px] text-white/40 mt-0.5">{summary.entries_count || 0} lançamento(s)</div>
+            </div>
+            <div className="rounded-xl border border-white/10 bg-white/[0.025] p-3.5">
+              <div className="text-[11px] text-white/55">Saídas</div>
+              <div className="text-lg font-black text-rose-300 mt-0.5">{fmtBRL(summary.total_exits)}</div>
+              <div className="text-[10px] text-white/40 mt-0.5">{summary.exits_count || 0} lançamento(s)</div>
+            </div>
+            <div className="rounded-xl border border-white/10 bg-white/[0.025] p-3.5">
+              <div className="text-[11px] text-white/55">Sangrias / Suprimentos</div>
+              <div className="text-sm font-bold text-amber-300 mt-1">
+                -{fmtBRL(summary.total_sangria)} <span className="text-white/35">({summary.sangria_count || 0})</span>
+              </div>
+              <div className="text-sm font-bold text-blue-300">
+                +{fmtBRL(summary.total_suprimento)} <span className="text-white/35">({summary.suprimento_count || 0})</span>
+              </div>
+            </div>
+            <div className="rounded-xl border border-white/10 bg-white/[0.025] p-3.5">
+              <div className="text-[11px] text-white/55">Quebras / Divergências</div>
+              <div className={`text-lg font-black mt-0.5 ${(summary.discrepancies_count || 0) > 0 ? 'text-amber-300' : 'text-emerald-300'}`}>
+                {summary.discrepancies_count || 0} caixa(s)
+              </div>
+              <div className="text-[10px] text-white/45 mt-0.5">
+                Dif. líquida: {fmtBRL(summary.total_difference)} · {summary.closed_registers_count || 0} fechado(s)
+              </div>
+            </div>
+          </div>
+        )}
 
         {loadingEvents ? (
           <div className="rounded-2xl border border-white/8 bg-white/[0.025] backdrop-blur-md p-10 text-center text-sm text-white/55">

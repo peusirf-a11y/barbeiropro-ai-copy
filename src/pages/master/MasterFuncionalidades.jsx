@@ -1,7 +1,8 @@
-// Aba "Funcionalidades" do Master — mostra o catálogo central + flags
-// experimentais. Edição por plano vai em Configurações > Planos. Edição por
-// empresa vai em /master/barbearias/:id.
+// Aba "Funcionalidades" do Master — tela central do catálogo de funcionalidades
+// comerciais + flags experimentais. Edição por plano vai em Assinaturas
+// (/master/assinaturas). Edição por empresa vai em /master/barbearias/:id.
 
+import { Link } from 'react-router-dom';
 import FeatureCatalogManager from '@/components/master/FeatureCatalogManager';
 import FeatureFlagsManager from '@/components/master/FeatureFlagsManager';
 
@@ -11,7 +12,15 @@ export default function MasterFuncionalidades() {
       <div>
         <h2 className="text-2xl font-black text-foreground tracking-tight">Funcionalidades</h2>
         <p className="text-sm text-muted-foreground mt-1">
-          Catálogo central de features do produto. Para liberar/bloquear features em planos, vá em <strong>Configurações &gt; Planos</strong>. Para overrides individuais, abra a barbearia em <strong>Barbearias</strong>.
+          Catálogo central de funcionalidades comerciais do produto. Para liberar ou bloquear recursos em planos, acesse{' '}
+          <Link to="/master/assinaturas" className="font-semibold text-[#2563EB] dark:text-[#60A5FA] hover:underline">
+            Assinaturas
+          </Link>
+          . Para overrides individuais, abra a barbearia em{' '}
+          <Link to="/master/barbearias" className="font-semibold text-[#2563EB] dark:text-[#60A5FA] hover:underline">
+            Barbearias
+          </Link>
+          .
         </p>
       </div>
 

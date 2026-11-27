@@ -4,8 +4,8 @@
 // evitar inconsistências entre catálogo declarado e código que consome.
 //
 // Esta tela serve como referência visual para o time + ponto de entrada para:
-//   - editar features de cada PLANO (link → /master/configuracoes ou modal)
-//   - editar overrides de cada EMPRESA (link → /master/barbearias/:id)
+//   - editar features de cada PLANO (via /master/assinaturas)
+//   - editar overrides de cada EMPRESA (via /master/barbearias/:id)
 
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -188,7 +188,7 @@ export default function FeatureCatalogManager() {
           <div className="min-w-0">
             <h2 className="font-bold text-slate-900 dark:text-white text-lg tracking-tight">Catálogo de funcionalidades</h2>
             <p className="text-xs text-slate-600 dark:text-slate-200">
-              {FEATURE_CATALOG.length} features disponíveis no sistema (incluindo recursos Experimentais). Use Planos / Empresas ou os controles abaixo para liberar.
+              {FEATURE_CATALOG.length} features disponíveis no sistema (incluindo recursos Experimentais). Configure a liberação por plano em Assinaturas ou por empresa em Barbearias.
             </p>
           </div>
         </div>

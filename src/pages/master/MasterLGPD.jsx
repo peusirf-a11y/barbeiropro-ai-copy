@@ -48,7 +48,7 @@ export default function MasterLGPD() {
   const [activeTab, setActiveTab] = useState('logs');
   const [expandedLog, setExpandedLog] = useState(null);
   const [severityFilter, setSeverityFilter] = useState('');
-  const [searchPhone, setSearchPhone] = useState('11999999999');
+  const [searchPhone, setSearchPhone] = useState('');
   const [selectedCompanyId, setSelectedCompanyId] = useState('');
   const [selectedCustomerId, setSelectedCustomerId] = useState(null);
   const [anonymizeReason, setAnonymizeReason] = useState('Solicitação do titular (LGPD Art. 18, IV)');
@@ -76,21 +76,32 @@ export default function MasterLGPD() {
     queryFn: () => base44.entities.Company.list('-created_date', 200),
   });
 
+  const cleanSearchTerm = useMemo(() => String(searchPhone || '').trim().toLowerCase(), [searchPhone]);
   const cleanPhone = useMemo(() => String(searchPhone || '').replace(/\D/g, ''), [searchPhone]);
 
-  // Busca cliente por telefone + empresa
+  // Busca clientes reais (filtrados por empresa e nome/telefone)
   const { data: rawFoundCustomers = [], isFetching: searching } = useQuery({
-    queryKey: ['master-customer-search', selectedCompanyId, cleanPhone],
-    queryFn: () => base44.entities.Customer.filter({
-      ...(selectedCompanyId ? { company_id: selectedCompanyId } : {}),
-      phone: cleanPhone || '11999999999',
-    }),
-    enabled: cleanPhone.length >= 4 || cleanPhone.length === 0,
+    queryKey: ['master-customer-search', selectedCompanyId],
+    queryFn: () => (
+      selectedCompanyId
+        ? base44.entities.Customer.filter({ company_id: selectedCompanyId }, '-created_date', 200)
+        : base44.entities.Customer.list('-created_date', 200)
+    ),
   });
 
-  // Aplica estado local de anonimização imediata sobre os clientes encontrados
+  // Aplica filtro de busca + estado imediato de anonimização sobre os clientes reais
   const foundCustomers = useMemo(() => {
-    return rawFoundCustomers.map((c) => {
+    const filtered = !cleanSearchTerm
+      ? rawFoundCustomers.slice(0, 20)
+      : rawFoundCustomers.filter((c) => {
+          const nameMatch = String(c.name || '').toLowerCase().includes(cleanSearchTerm);
+          const emailMatch = String(c.email || '').toLowerCase().includes(cleanSearchTerm);
+          const phoneDigits = String(c.phone || '').replace(/\D/g, '');
+          const phoneMatch = cleanPhone.length > 0 && phoneDigits.includes(cleanPhone);
+          return nameMatch || emailMatch || phoneMatch;
+        }).slice(0, 30);
+
+    return filtered.map((c) => {
       const anon = anonymizedCustomers[c.id];
       if (!anon) return c;
       return {
@@ -98,12 +109,13 @@ export default function MasterLGPD() {
         name: anon.masked_name,
         phone: anon.masked_phone,
         email: anon.masked_email,
+        anonymized: true,
         status: 'anonymized',
         anonymized_at: anon.anonymized_at,
         anonymized_reason: anon.reason,
       };
     });
-  }, [rawFoundCustomers, anonymizedCustomers]);
+  }, [rawFoundCustomers, anonymizedCustomers, cleanSearchTerm, cleanPhone]);
 
   // Auto-seleciona o primeiro cliente encontrado quando a busca retorna resultados
   useEffect(() => {
@@ -198,6 +210,7 @@ export default function MasterLGPD() {
       }));
       queryClient.invalidateQueries({ queryKey: ['master-privacy-logs'] });
       queryClient.invalidateQueries({ queryKey: ['master-consents'] });
+      queryClient.invalidateQueries({ queryKey: ['master-customer-search'] });
     },
     onError: (err) => {
       setAnonymizeError(
@@ -435,39 +448,22 @@ export default function MasterLGPD() {
                 </select>
               </div>
               <div>
-                <label className="text-xs font-semibold text-muted-foreground block mb-1">Telefone</label>
+                <label className="text-xs font-semibold text-muted-foreground block mb-1">Nome, e-mail ou telefone</label>
                 <input
                   type="text"
-                  placeholder="Ex: 11999999999"
+                  placeholder="Digite nome, e-mail ou telefone"
                   value={searchPhone}
                   onChange={e => setSearchPhone(e.target.value)}
                   className="w-full px-3 py-2.5 border border-border rounded-lg text-sm text-foreground bg-background placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-blue-500/20"
                 />
-                <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                  <span>Sugestões:</span>
-                  <button
-                    type="button"
-                    onClick={() => setSearchPhone('11999999999')}
-                    className="px-2 py-0.5 rounded bg-blue-500/15 text-blue-500 font-mono hover:bg-blue-500/25 cursor-pointer"
-                  >
-                    11999999999
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSearchPhone('11988887777')}
-                    className="px-2 py-0.5 rounded bg-muted text-foreground font-mono hover:bg-muted/80 cursor-pointer"
-                  >
-                    11988887777
-                  </button>
-                </div>
               </div>
             </div>
-            {searching && <p className="text-xs text-muted-foreground">Buscando…</p>}
+            {searching && <p className="text-xs text-muted-foreground">Carregando clientes…</p>}
             {foundCustomers.length > 0 && (
-              <div className="space-y-2 mt-2" data-testid="lgpd-found-customers">
+              <div className="space-y-2 mt-2 max-h-64 overflow-y-auto pr-1" data-testid="lgpd-found-customers">
                 {foundCustomers.map(c => {
                   const company = companies.find(co => co.id === c.company_id);
-                  const isAnon = c.status === 'anonymized' || Boolean(anonymizedCustomers[c.id]);
+                  const isAnon = Boolean(c.anonymized || c.status === 'anonymized' || anonymizedCustomers[c.id]);
                   return (
                     <div key={c.id}
                       onClick={() => { setSelectedCustomerId(c.id); if (c.company_id) setSelectedCompanyId(c.company_id); }}
@@ -499,8 +495,10 @@ export default function MasterLGPD() {
                 })}
               </div>
             )}
-            {cleanPhone.length >= 8 && !searching && foundCustomers.length === 0 && (
-              <p className="text-xs text-muted-foreground mt-2">Nenhum cliente encontrado.</p>
+            {!searching && foundCustomers.length === 0 && (
+              <p className="text-xs text-muted-foreground mt-2">
+                {cleanSearchTerm ? 'Nenhum cliente encontrado para esta busca.' : 'Nenhum cliente cadastrado.'}
+              </p>
             )}
           </div>
 
@@ -607,12 +605,12 @@ export default function MasterLGPD() {
                   <button
                     type="button"
                     onClick={() => handleAnonymize(selectedCustomer)}
-                    disabled={isJustificationEmpty || anonymizeMutation.isPending || selectedCustomer.status === 'anonymized'}
-                    aria-disabled={isJustificationEmpty || anonymizeMutation.isPending || selectedCustomer.status === 'anonymized'}
+                    disabled={isJustificationEmpty || anonymizeMutation.isPending || Boolean(selectedCustomer.anonymized || selectedCustomer.status === 'anonymized')}
+                    aria-disabled={isJustificationEmpty || anonymizeMutation.isPending || Boolean(selectedCustomer.anonymized || selectedCustomer.status === 'anonymized')}
                     className="flex-1 flex items-center justify-center gap-2 px-4 py-3 bg-red-500/15 text-red-500 rounded-xl text-sm font-semibold hover:bg-red-500/25 transition-colors disabled:opacity-50 disabled:cursor-not-allowed border border-red-500/30 cursor-pointer"
                   >
                     <UserX className="w-4 h-4" />
-                    {selectedCustomer.status === 'anonymized'
+                    {selectedCustomer.anonymized || selectedCustomer.status === 'anonymized'
                       ? 'Titular Anonimizado'
                       : anonymizeMutation.isPending
                         ? 'Anonimizando…'
@@ -620,7 +618,7 @@ export default function MasterLGPD() {
                   </button>
                 </div>
 
-                {selectedCustomer.status === 'anonymized' && (
+                {(selectedCustomer.anonymized || selectedCustomer.status === 'anonymized') && (
                   <div
                     role="status"
                     data-testid="anonymization-success-banner"
@@ -630,7 +628,7 @@ export default function MasterLGPD() {
                     <div>
                       <div className="font-bold">Titular anonimizado com sucesso (Status: Anonimizado)</div>
                       <div>
-                        Nome mascarado: <strong>{selectedCustomer.name}</strong> · Telefone: <strong>{selectedCustomer.phone}</strong> · Justificativa: <em>{selectedCustomer.anonymized_reason}</em>
+                        Nome mascarado: <strong>{selectedCustomer.name}</strong> · Telefone: <strong>{selectedCustomer.phone}</strong> · Justificativa: <em>{selectedCustomer.anonymized_reason || selectedCustomer.anonymization_reason}</em>
                       </div>
                     </div>
                   </div>

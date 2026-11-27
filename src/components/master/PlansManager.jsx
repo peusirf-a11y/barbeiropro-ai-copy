@@ -9,11 +9,11 @@ import { Plus, Edit2, Trash2, ToggleLeft, ToggleRight, Package } from 'lucide-re
 import { useToast } from '@/components/ui/use-toast';
 import StandardModal from '@/components/ui/standard-modal';
 import FeatureToggleGrid from '@/components/master/FeatureToggleGrid';
-import { canonicalFeatureKey, FEATURE_CATALOG, BADGE_STYLES, getFeatureMeta } from '@/lib/featureCatalog';
+import { canonicalFeatureKey, BADGE_STYLES, getFeatureMeta } from '@/lib/featureCatalog';
 import PlanVisibilityControl from '@/components/planos/PlanVisibilityControl';
 import PlanInviteGenerator from '@/components/planos/PlanInviteGenerator';
 import CompanyMultiSelect from '@/components/master/CompanyMultiSelect';
-import { Globe, Lock, Link2, Sparkles } from 'lucide-react';
+import { Globe, Lock, Link2 } from 'lucide-react';
 
 const DEFAULT_SAAS_PLANS = [
   {
@@ -339,6 +339,11 @@ export default function PlansManager() {
                     </div>
                   );
                 })}
+                {(p.features || []).length > 4 && (
+                  <div className="text-[11px] font-medium text-muted-foreground pt-0.5">
+                    +{(p.features || []).length - 4} funcionalidades liberadas neste plano
+                  </div>
+                )}
               </div>
             )}
 
@@ -440,6 +445,11 @@ export default function PlansManager() {
                       );
                     })}
                   </div>
+                  {(p.features || []).length > 4 && (
+                    <div className="text-[11px] font-medium text-muted-foreground mt-1.5">
+                      +{(p.features || []).length - 4} funcionalidades liberadas neste plano
+                    </div>
+                  )}
                 </td>
                 <td className="px-4 py-3">
                   <button onClick={() => toggle.mutate({ id: p.id, active: !p.active })} title={p.active !== false ? 'Desativar' : 'Ativar'}>
@@ -470,44 +480,6 @@ export default function PlansManager() {
             ))}
           </tbody>
         </table>
-      </div>
-
-      {/* Catálogo de Funcionalidades Comerciais do Plano Master */}
-      <div
-        data-testid="plans-manager-master-feature-catalog"
-        className="p-4 sm:p-5 border-t border-border bg-muted/20"
-      >
-        <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
-          <div className="flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-blue-600 dark:text-blue-300" />
-            <h3 className="font-bold text-sm text-slate-900 dark:text-white">
-              Catálogo de Funcionalidades Comerciais — Plano Master
-            </h3>
-          </div>
-          <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/35">
-            Cards Comerciais com Descrição e Tag
-          </span>
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-          {FEATURE_CATALOG.filter((f) => !f.hidden).map((f) => {
-            const badge = (f.badge && BADGE_STYLES[f.badge]) || BADGE_STYLES.master;
-            return (
-              <div
-                key={`pm-catalog-${f.key}`}
-                data-testid={`plans-catalog-card-${f.key}`}
-                className="rounded-xl border border-slate-200 dark:border-[#2A3352] bg-slate-50 dark:bg-[#141A2E] p-3 shadow-2xs flex flex-col justify-between gap-1.5"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <span className="text-xs font-bold text-slate-900 dark:text-white">{f.label}</span>
-                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border whitespace-nowrap ${badge.className}`}>
-                    {f.commercial_tag || badge.label}
-                  </span>
-                </div>
-                <p className="text-[11px] text-slate-600 dark:text-slate-200 leading-relaxed">{f.description}</p>
-              </div>
-            );
-          })}
-        </div>
       </div>
 
       <StandardModal

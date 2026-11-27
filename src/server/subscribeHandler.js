@@ -343,7 +343,235 @@ export async function handleSyncAsaasSubscription(payload = {}) {
   }
 }
 
+export async function handleCancelCustomerAsaasSubscription(payload = {}, authHeader = '') {
+  try {
+    const companyId = payload.company_id ? String(payload.company_id).trim() : null;
+    const customerSubId = payload.customer_subscription_id
+      ? String(payload.customer_subscription_id).trim()
+      : null;
+    const asaasSubIdParam = payload.asaas_subscription_id || payload.subscription_id || null;
+
+    const supabaseUrl =
+      process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || FALLBACK_SUPABASE_URL;
+    const supabaseKey =
+      process.env.SUPABASE_SERVICE_ROLE_KEY ||
+      process.env.VITE_SUPABASE_ANON_KEY ||
+      process.env.SUPABASE_ANON_KEY ||
+      FALLBACK_SUPABASE_ANON_KEY;
+
+    const { createClient } = await import('@supabase/supabase-js');
+    const sb = createClient(supabaseUrl, supabaseKey);
+
+    let subRow = null;
+    if (customerSubId) {
+      const { data } = await sb
+        .from('customer_subscriptions')
+        .select('*')
+        .eq('id', customerSubId)
+        .maybeSingle();
+      if (data) subRow = data;
+    }
+    if (!subRow && asaasSubIdParam) {
+      const { data } = await sb
+        .from('customer_subscriptions')
+        .select('*')
+        .eq('asaas_subscription_id', String(asaasSubIdParam).trim())
+        .maybeSingle();
+      if (data) subRow = data;
+    }
+
+    const effectiveCompanyId = companyId || subRow?.company_id || null;
+    if (subRow && companyId && subRow.company_id && String(subRow.company_id) !== String(companyId)) {
+      return {
+        status: 403,
+        body: {
+          success: false,
+          error: 'FORBIDDEN_TENANT',
+          message: 'Assinatura não pertence à barbearia informada.',
+        },
+      };
+    }
+
+    const asaasSubId = String(asaasSubIdParam || subRow?.asaas_subscription_id || '').trim();
+    if (!asaasSubId) {
+      return {
+        status: 400,
+        body: {
+          success: false,
+          error: 'ASAAS_SUBSCRIPTION_ID_REQUIRED',
+          message: 'Identificador da assinatura no Asaas não encontrado.',
+        },
+      };
+    }
+
+    // Busca exclusivamente a asaas_api_key da própria barbearia (sem cross-tenant)
+    let companyApiKey = '';
+    if (effectiveCompanyId && effectiveCompanyId !== 'comp_demo_01') {
+      const { data: compRow } = await sb
+        .from('companies')
+        .select('id, asaas_api_key')
+        .eq('id', effectiveCompanyId)
+        .maybeSingle();
+      if (compRow?.asaas_api_key) {
+        companyApiKey = String(compRow.asaas_api_key).trim();
+      }
+    }
+
+    const rawEnvKey = (process.env.ASAAS_API_KEY || '').trim();
+    const isEnvKeyValid =
+      rawEnvKey &&
+      rawEnvKey.length > 40 &&
+      !rawEnvKey.toLowerCase().includes('fake') &&
+      !rawEnvKey.toLowerCase().includes('sua_chave') &&
+      !rawEnvKey.toLowerCase().includes('your_key') &&
+      !rawEnvKey.toLowerCase().includes('placeholder');
+
+    const candidateKeys = [
+      ...(companyApiKey ? [companyApiKey] : []),
+      ...(isEnvKeyValid && rawEnvKey !== companyApiKey ? [rawEnvKey] : []),
+    ];
+
+    if (candidateKeys.length === 0) {
+      return {
+        status: 400,
+        body: {
+          success: false,
+          error: 'ASAAS_KEY_MISSING',
+          message: 'Chave da API do Asaas da barbearia não configurada para cancelar a assinatura.',
+        },
+      };
+    }
+
+    let asaasDeleted = false;
+    let asaasNote = null;
+    let lastError = null;
+
+    for (const keyCandidate of candidateKeys) {
+      const isHmlg = keyCandidate.startsWith('$aact_hmlg_') || keyCandidate.includes('sandbox');
+      const baseUrl = (
+        isHmlg ? 'https://api-sandbox.asaas.com/v3' : 'https://api.asaas.com/v3'
+      ).trim();
+
+      const headers = {
+        'Content-Type': 'application/json',
+        access_token: keyCandidate,
+        'User-Agent': 'OCorte-SaaS/1.0',
+      };
+
+      try {
+        // 1. Cancela cobranças futuras em aberto vinculadas à assinatura
+        const payListRes = await fetch(
+          `${baseUrl}/subscriptions/${encodeURIComponent(asaasSubId)}/payments`,
+          { method: 'GET', headers }
+        );
+        if (payListRes.ok) {
+          const payListJson = await payListRes.json().catch(() => null);
+          const openPayments = (payListJson?.data || []).filter((p) =>
+            ['PENDING', 'OVERDUE'].includes(String(p?.status || '').toUpperCase())
+          );
+          for (const pendingPay of openPayments) {
+            if (pendingPay?.id) {
+              await fetch(`${baseUrl}/payments/${encodeURIComponent(pendingPay.id)}`, {
+                method: 'DELETE',
+                headers,
+              }).catch(() => {});
+            }
+          }
+        }
+
+        // 2. Executa DELETE /v3/subscriptions/{id} no Asaas
+        const delRes = await fetch(
+          `${baseUrl}/subscriptions/${encodeURIComponent(asaasSubId)}`,
+          { method: 'DELETE', headers }
+        );
+
+        if (delRes.ok) {
+          asaasDeleted = true;
+          break;
+        }
+
+        const errJson = await delRes.json().catch(() => ({}));
+        const errMsg = extractAsaasError(errJson) || `Asaas retornou HTTP ${delRes.status}`;
+
+        // 404 significa que a assinatura já não existe no Asaas
+        if (delRes.status === 404) {
+          asaasNote = errMsg;
+          asaasDeleted = true;
+          break;
+        }
+
+        lastError = errMsg;
+      } catch (reqErr) {
+        lastError = reqErr?.message || 'Erro de rede ao comunicar com a API do Asaas.';
+      }
+    }
+
+    if (!asaasDeleted) {
+      return {
+        status: 502,
+        body: {
+          success: false,
+          error: 'ASAAS_CANCEL_FAILED',
+          message: lastError || 'Não foi possível cancelar a assinatura no Asaas.',
+        },
+      };
+    }
+
+    const canceledAtIso = new Date().toISOString();
+    const targetSubId = subRow?.id || customerSubId;
+    if (targetSubId) {
+      const updatePayload = {
+        status: 'canceled',
+        canceled_at: canceledAtIso,
+        updated_at: canceledAtIso,
+      };
+      const copy = { ...updatePayload };
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const { error: updErr } = await sb
+          .from('customer_subscriptions')
+          .update(copy)
+          .eq('id', targetSubId);
+        if (!updErr) break;
+        const matchCol = updErr.message?.match(
+          /Could not find the '([^']+)' column|column "([^"]+)" of relation/i
+        );
+        const missingCol = matchCol?.[1] || matchCol?.[2];
+        if (missingCol && missingCol in copy) {
+          delete copy[missingCol];
+          continue;
+        }
+        break;
+      }
+    }
+
+    return {
+      status: 200,
+      body: {
+        success: true,
+        asaas_deleted: true,
+        asaas_subscription_id: asaasSubId,
+        asaas_note: asaasNote,
+        canceled_at: canceledAtIso,
+        message: 'Assinatura do cliente cancelada no Asaas e no banco de dados.',
+      },
+    };
+  } catch (err) {
+    console.error('[handleCancelCustomerAsaasSubscription] Erro inesperado:', err);
+    return {
+      status: 500,
+      body: {
+        success: false,
+        error: 'ASAAS_CANCEL_FAILED',
+        message: err?.message || 'Erro ao cancelar assinatura do cliente no Asaas.',
+      },
+    };
+  }
+}
+
 export async function handleCancelAsaasSubscription(payload = {}, authHeader = '') {
+  if (payload?.scope === 'customer_subscription' || payload?.customer_subscription_id) {
+    return handleCancelCustomerAsaasSubscription(payload, authHeader);
+  }
   try {
     let companyId = payload.company_id || payload.companyId || null;
     const subscriptionIdParam = payload.subscription_id || payload.subscriptionId || null;

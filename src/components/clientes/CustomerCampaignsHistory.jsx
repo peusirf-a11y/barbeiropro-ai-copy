@@ -51,7 +51,8 @@ export default function CustomerCampaignsHistory({ customer }) {
           {crmMessages.map(msg => {
             const key = TYPE_TO_KEY[msg.type];
             const meta = CAMPAIGN_LABELS[key];
-            const isError = msg.status === 'erro';
+            const isError = msg.status === 'failed' || msg.status === 'erro';
+            const isSimulated = msg.status === 'simulated' || msg.status === 'simulado';
             return (
               <div
                 key={msg.id}
@@ -64,8 +65,8 @@ export default function CustomerCampaignsHistory({ customer }) {
                   </div>
                   <div className="flex items-center gap-1.5 flex-shrink-0">
                     {isError ? (
-                      <span className="text-[10px] font-bold text-rose-200 bg-rose-400/20 border border-rose-400/30 px-1.5 py-0.5 rounded-full">ERRO</span>
-                    ) : msg.status === 'simulado' ? (
+                      <span className="text-[10px] font-bold text-rose-200 bg-rose-400/20 border border-rose-400/30 px-1.5 py-0.5 rounded-full">FALHA</span>
+                    ) : isSimulated ? (
                       <span className="text-[10px] font-bold text-amber-200 bg-amber-400/20 border border-amber-400/30 px-1.5 py-0.5 rounded-full">SIMULADO</span>
                     ) : (
                       <span className="text-[10px] font-bold text-emerald-200 bg-emerald-400/20 border border-emerald-400/30 px-1.5 py-0.5 rounded-full">ENVIADO</span>

@@ -29,10 +29,14 @@ export function appointmentConflict({ professionalId, dateTime, durationMin, app
   if (!startMs || isNaN(startMs)) return false;
   const dur = Math.max(5, Number(durationMin) || 30);
   const endMs = startMs + dur * 60000;
+  const targetProId = String(professionalId);
+  const targetExcludeId = excludeId != null ? String(excludeId) : null;
 
   return appointments.some(a => {
-    if (!a || a.id === excludeId) return false;
-    if (a.professional_id && professionalId && a.professional_id !== professionalId) return false;
+    if (!a) return false;
+    if (targetExcludeId && a.id != null && String(a.id) === targetExcludeId) return false;
+    if (a.professional_id && String(a.professional_id) !== targetProId) return false;
+    if (!a.professional_id) return false;
 
     // Status que NÃO causam colisão / bloqueio na agenda
     const status = String(a.status || '').toLowerCase().trim();
@@ -52,11 +56,12 @@ export function appointmentConflict({ professionalId, dateTime, durationMin, app
 
 /**
  * Verifica se o horário do agendamento cai num bloqueio.
- * Bloqueios sem professional_id valem para a barbearia inteira.
+ * Bloqueios sem professional_id valem para a barbearia/unidade inteira.
+ * Quando unitId e b.unit_id são informados, respeita o isolamento por unidade.
  * Suporta bloqueios únicos (start_time/end_time) e recorrentes semanais
  * (recurring=true + weekday + time_start/time_end) no fuso de Brasília.
  */
-export function blockedConflict({ professionalId, dateTime, durationMin, blocks }) {
+export function blockedConflict({ professionalId, dateTime, durationMin, blocks, unitId = null }) {
   if (!dateTime || !Array.isArray(blocks) || blocks.length === 0) return false;
 
   const startMs = parseBrasiliaDateTime(dateTime);
@@ -65,10 +70,13 @@ export function blockedConflict({ professionalId, dateTime, durationMin, blocks 
   const endMs = startMs + dur * 60000;
 
   const { dateStr, dayOfWeek } = toBrasiliaDateParts(dateTime);
+  const targetProId = professionalId ? String(professionalId) : null;
+  const targetUnitId = unitId ? String(unitId) : null;
 
   return blocks.some(b => {
     if (!b) return false;
-    if (b.professional_id && professionalId && b.professional_id !== professionalId) return false;
+    if (b.professional_id && targetProId && String(b.professional_id) !== targetProId) return false;
+    if (b.unit_id && targetUnitId && String(b.unit_id) !== targetUnitId) return false;
 
     // Bloqueio recorrente: aplica todo "weekday" entre time_start e time_end no fuso de Brasília
     if (b.recurring) {
