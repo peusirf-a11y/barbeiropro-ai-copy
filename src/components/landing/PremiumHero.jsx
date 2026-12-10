@@ -6,7 +6,7 @@ import GlowButton from './GlowButton';
 import SectionBadge from './SectionBadge';
 import { BlurReveal, SpotlightCard, EXPO_EASE } from '@/components/motion/MotionPrimitives';
 
-export default function PremiumHero() {
+export default function PremiumHero({ launchPromoActive = false }) {
   return (
     <section className="relative pt-32 md:pt-40 pb-20 px-5 md:px-8 overflow-hidden">
       <div className="max-w-7xl mx-auto">
@@ -35,26 +35,28 @@ export default function PremiumHero() {
             </p>
           </BlurReveal>
 
-          <BlurReveal delay={0.16} y={10}>
-            <Link
-              to="/checkout?promo=lancamento"
-              className="block max-w-2xl mx-auto mb-8 rounded-2xl border border-amber-300/90 dark:border-amber-400/35 bg-gradient-to-br from-amber-50 via-amber-50/90 to-orange-50/70 dark:from-amber-500/15 dark:via-amber-500/10 dark:to-amber-500/5 backdrop-blur-md p-4 text-left hover:border-amber-400 dark:hover:border-amber-400/65 hover:-translate-y-0.5 transition-[transform,border-color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer group shadow-xs dark:shadow-none"
-            >
-              <div className="text-[11px] font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300 flex items-center gap-1.5 mb-1">
-                <Sparkles className="w-3.5 h-3.5 text-amber-700 dark:text-amber-300 group-hover:rotate-12 transition-transform" />
-                OFERTA DE LANÇAMENTO ATIVA · Clique para aproveitar
-              </div>
-              <p className="text-xs sm:text-sm text-amber-950 dark:text-amber-100 font-medium leading-relaxed">
-                Plano <strong className="font-bold">Master</strong> com condição especial:{' '}
-                <strong className="font-bold tabular-nums">R$ 79,00/mês nos primeiros 3 meses</strong>. Depois,{' '}
-                <span className="tabular-nums">R$ 119,00/mês</span>. Experimente com 7 dias grátis →
-              </p>
-            </Link>
-          </BlurReveal>
+          {launchPromoActive && (
+            <BlurReveal delay={0.16} y={10}>
+              <Link
+                to="/checkout?promo=lancamento"
+                className="block max-w-2xl mx-auto mb-8 rounded-2xl border border-amber-300/90 dark:border-amber-400/35 bg-gradient-to-br from-amber-50 via-amber-50/90 to-orange-50/70 dark:from-amber-500/15 dark:via-amber-500/10 dark:to-amber-500/5 backdrop-blur-md p-4 text-left hover:border-amber-400 dark:hover:border-amber-400/65 hover:-translate-y-0.5 transition-[transform,border-color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] cursor-pointer group shadow-xs dark:shadow-none"
+              >
+                <div className="text-[11px] font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300 flex items-center gap-1.5 mb-1">
+                  <Sparkles className="w-3.5 h-3.5 text-amber-700 dark:text-amber-300 group-hover:rotate-12 transition-transform" />
+                  OFERTA DE LANÇAMENTO ATIVA · Clique para aproveitar
+                </div>
+                <p className="text-xs sm:text-sm text-amber-950 dark:text-amber-100 font-medium leading-relaxed">
+                  Plano <strong className="font-bold">Master</strong> com condição especial:{' '}
+                  <strong className="font-bold tabular-nums">R$ 79,00/mês nos primeiros 3 meses</strong>. Depois,{' '}
+                  <span className="tabular-nums">R$ 119,00/mês</span>. Experimente com 7 dias grátis →
+                </p>
+              </Link>
+            </BlurReveal>
+          )}
 
           <BlurReveal delay={0.2} y={10}>
             <div className="flex flex-col sm:flex-row items-center justify-center gap-3 mb-12">
-              <GlowButton to="/checkout?promo=lancamento" className="w-full sm:w-auto">
+              <GlowButton to={launchPromoActive ? '/checkout?promo=lancamento' : '/checkout'} className="w-full sm:w-auto">
                 Começar agora — 7 dias grátis
               </GlowButton>
               <GlowButton to="/login" variant="ghost" className="w-full sm:w-auto">
@@ -70,11 +72,11 @@ export default function PremiumHero() {
             <div className="flex items-center justify-center gap-6 text-xs text-slate-600 dark:text-slate-400">
               <span className="flex items-center gap-1.5">
                 <Clock className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA]" strokeWidth={1.75} />
-                Setup em 5 minutos
+                Configuração rápida e guiada
               </span>
               <span className="hidden sm:flex items-center gap-1.5">
                 <ShieldCheck className="w-3.5 h-3.5 text-[#2563EB] dark:text-[#60A5FA]" strokeWidth={1.75} />
-                Suporte 24/7
+                Suporte humano dedicado
               </span>
             </div>
           </BlurReveal>
@@ -96,41 +98,41 @@ export default function PremiumHero() {
               spotlightColor="rgba(37, 99, 235, 0.10)"
               className="rounded-2xl border-slate-200 dark:border-white/[0.10] bg-white dark:bg-[#0A1124]/95 shadow-[0_24px_80px_-16px_rgba(15,23,42,0.14)] dark:shadow-[0_30px_110px_rgba(37,99,235,0.28)]"
             >
-              {/* Topbar fake */}
+              {/* Topbar do painel */}
               <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 dark:border-white/[0.07] bg-slate-50/90 dark:bg-white/[0.02]">
                 <div className="flex items-center gap-1.5">
                   <span className="w-2.5 h-2.5 rounded-full bg-slate-300 dark:bg-white/15" />
                   <span className="w-2.5 h-2.5 rounded-full bg-slate-300 dark:bg-white/15" />
                   <span className="w-2.5 h-2.5 rounded-full bg-slate-300 dark:bg-white/15" />
-                  <span className="ml-3 text-[11px] text-slate-600 dark:text-slate-400 font-mono">app.ocorte.com/dashboard</span>
+                  <span className="ml-3 text-[11px] text-slate-600 dark:text-slate-400 font-mono">ocorte.app/app/dashboard</span>
                 </div>
                 <span className="text-[10px] font-mono uppercase tracking-wider text-emerald-700 dark:text-emerald-300/90 hidden sm:inline">
-                  Sessão Segura · Sync Ativo
+                  Prévia ilustrativa da plataforma
                 </span>
               </div>
 
-              {/* Dashboard preview */}
+              {/* Dashboard preview qualitativo */}
               <div className="p-5 md:p-7 space-y-4">
                 <div className="flex items-center justify-between">
                   <div>
-                    <div className="text-slate-900 dark:text-white font-bold text-base">Boa noite, João</div>
-                    <div className="text-slate-500 dark:text-slate-400 text-xs mt-0.5">Domingo, 18 de maio · O CORTE</div>
+                    <div className="text-slate-900 dark:text-white font-bold text-base">Painel da sua barbearia</div>
+                    <div className="text-slate-500 dark:text-slate-400 text-xs mt-0.5">Visão integrada de agenda, caixa, clientes e recorrência · O CORTE</div>
                   </div>
                 </div>
 
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                   {[
-                    { icon: TrendingUp, label: 'Faturamento', value: 'R$ 12.480', tone: 'from-emerald-500/12 dark:from-emerald-500/20 to-transparent', text: 'text-emerald-600 dark:text-emerald-300' },
-                    { icon: Calendar, label: 'Agendamentos', value: '47', tone: 'from-blue-500/12 dark:from-blue-500/20 to-transparent', text: 'text-blue-600 dark:text-blue-300' },
-                    { icon: Users, label: 'Clientes ativos', value: '892', tone: 'from-violet-500/12 dark:from-violet-500/20 to-transparent', text: 'text-violet-600 dark:text-violet-300' },
-                    { icon: Zap, label: 'MRR ativo', value: 'R$ 8.7k', tone: 'from-amber-500/12 dark:from-amber-500/20 to-transparent', text: 'text-amber-600 dark:text-amber-300' },
+                    { icon: TrendingUp, label: 'Financeiro', value: 'Caixa & DRE', tone: 'from-emerald-500/12 dark:from-emerald-500/20 to-transparent', text: 'text-emerald-600 dark:text-emerald-300' },
+                    { icon: Calendar, label: 'Agendamentos', value: 'Agenda Online', tone: 'from-blue-500/12 dark:from-blue-500/20 to-transparent', text: 'text-blue-600 dark:text-blue-300' },
+                    { icon: Users, label: 'Relacionamento', value: 'Base de Clientes', tone: 'from-violet-500/12 dark:from-violet-500/20 to-transparent', text: 'text-violet-600 dark:text-violet-300' },
+                    { icon: Zap, label: 'Assinaturas', value: 'Planos Mensais', tone: 'from-amber-500/12 dark:from-amber-500/20 to-transparent', text: 'text-amber-600 dark:text-amber-300' },
                   ].map((kpi) => (
                     <div key={kpi.label} className="relative rounded-xl border border-slate-200/90 dark:border-white/[0.08] bg-slate-50/70 dark:bg-white/[0.02] p-4 overflow-hidden">
                       <div className={`absolute inset-0 bg-gradient-to-br ${kpi.tone} opacity-70`} />
                       <div className="relative">
                         <kpi.icon className={`w-4 h-4 ${kpi.text} mb-2`} strokeWidth={1.75} />
                         <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">{kpi.label}</div>
-                        <div className="text-lg md:text-xl font-extrabold text-slate-900 dark:text-white mt-0.5 tabular-nums">{kpi.value}</div>
+                        <div className="text-base md:text-lg font-extrabold text-slate-900 dark:text-white mt-0.5">{kpi.value}</div>
                       </div>
                     </div>
                   ))}
@@ -139,8 +141,8 @@ export default function PremiumHero() {
                 {/* Gráfico preview */}
                 <div className="rounded-xl border border-slate-200/90 dark:border-white/[0.08] bg-slate-50/70 dark:bg-white/[0.02] p-4">
                   <div className="flex items-center justify-between mb-3">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">Receita últimos 30 dias</div>
-                    <span className="text-emerald-700 dark:text-emerald-300 text-xs font-bold tabular-nums">+34%</span>
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">Evolução financeira e recorrência em tempo real</div>
+                    <span className="text-emerald-700 dark:text-emerald-300 text-xs font-semibold">Ilustrativo</span>
                   </div>
                   <svg viewBox="0 0 400 80" className="w-full h-16">
                     <defs>

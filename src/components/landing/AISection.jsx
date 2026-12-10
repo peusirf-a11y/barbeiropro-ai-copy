@@ -8,22 +8,22 @@ const AI_CARDS = [
   {
     icon: AlertTriangle,
     tone: 'amber',
-    title: '12 clientes em risco',
-    desc: 'Última visita há +35 dias. Mensagem personalizada pronta.',
+    title: 'Clientes com risco de evasão',
+    desc: 'Detecta clientes que se afastaram da frequência habitual e sugere uma mensagem personalizada para reativação.',
     badge: 'Prevenir churn',
   },
   {
     icon: Crown,
     tone: 'violet',
-    title: '8 VIPs sumiram',
-    desc: 'Gastaram +R$ 500 e não retornam há 21 dias. Prioridade máxima.',
+    title: 'Acompanhamento de clientes VIP',
+    desc: 'Destaca clientes recorrentes que mudaram o ritmo de visitas para que sua equipe priorize o contato.',
     badge: 'Alta prioridade',
   },
   {
     icon: TrendingUp,
     tone: 'emerald',
-    title: 'Oferte plano mensal pro João',
-    desc: '6 cortes nos últimos 60 dias. Probabilidade de assinar: 87%.',
+    title: 'Sugestão de plano mensal',
+    desc: 'Identifica clientes frequentes no atendimento avulso e indica o melhor momento para ofertar assinatura.',
     badge: 'Recorrência',
   },
 ];
@@ -53,8 +53,8 @@ export default function AISection() {
             </span>
           </h2>
           <p className="text-slate-600 dark:text-slate-300/80 text-base md:text-lg leading-relaxed mb-8">
-            Analisa o comportamento de cada cliente, prevê churn, sugere planos, identifica horários fracos
-            e gera mensagens prontas. Tudo automático, 24/7.
+            Analisa o comportamento de cada cliente, sinaliza risco de afastamento, sugere planos, identifica horários com baixa procura
+            e prepara mensagens prontas de forma automática.
           </p>
 
           <div className="space-y-3 mb-9">
@@ -83,7 +83,7 @@ export default function AISection() {
                 <Brain className="w-4 h-4 text-emerald-600 dark:text-emerald-400" strokeWidth={1.75} />
                 <span className="text-xs font-semibold text-slate-800 dark:text-white/85">Diagnóstico inteligente</span>
               </div>
-              <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">3 insights · agora</span>
+              <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">Exemplo ilustrativo</span>
             </div>
 
             <div className="space-y-3">

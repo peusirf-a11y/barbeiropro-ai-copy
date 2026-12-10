@@ -15,11 +15,11 @@ const FAQ = [
   },
   {
     q: 'Posso cancelar quando quiser?',
-    a: 'Sim, sem multa e sem fidelidade. O cancelamento é feito direto no painel, com 1 clique.',
+    a: 'Sim, sem multa e sem fidelidade. O cancelamento é feito diretamente pelo painel da sua conta.',
   },
   {
     q: 'Quanto tempo leva para configurar?',
-    a: 'Cerca de 5 a 10 minutos. Você cadastra a barbearia, adiciona serviços, equipe e horários de atendimento — e já sai operando.',
+    a: 'A configuração inicial é guiada em poucos passos: você cadastra a barbearia, adiciona serviços, equipe e horários de atendimento para começar a usar.',
   },
   {
     q: 'Preciso ter CNPJ?',

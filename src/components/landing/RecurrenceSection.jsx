@@ -1,4 +1,4 @@
-// Seção recorrência — MRR/ARR/churn com gráfico animado, SpotlightCard e BlurReveal.
+// Seção recorrência — clubes mensais com cobrança automática, sem métricas fabricadas.
 import { motion } from 'framer-motion';
 import { Repeat, TrendingUp, Users } from 'lucide-react';
 import SectionBadge from './SectionBadge';
@@ -15,14 +15,14 @@ export default function RecurrenceSection() {
             <div className="flex items-center justify-between mb-5">
               <div>
                 <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  Receita recorrente mensal
+                  Clubes de assinatura mensal
                 </div>
-                <div className="text-3xl font-extrabold bg-gradient-to-r from-slate-900 to-[#1D4ED8] dark:from-white dark:to-[#93C5FD] bg-clip-text text-transparent mt-1 tabular-nums">
-                  R$ 18.420
+                <div className="text-2xl font-extrabold bg-gradient-to-r from-slate-900 to-[#1D4ED8] dark:from-white dark:to-[#93C5FD] bg-clip-text text-transparent mt-1">
+                  Cobrança recorrente integrada
                 </div>
               </div>
-              <span className="text-xs font-bold px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:ring-emerald-400/25 tabular-nums">
-                +42% / mês
+              <span className="text-xs font-bold px-2.5 py-1 rounded-lg bg-blue-50 text-[#1D4ED8] ring-1 ring-blue-200 dark:bg-blue-500/15 dark:text-blue-300 dark:ring-blue-400/25">
+                Ilustrativo
               </span>
             </div>
 
@@ -76,18 +76,18 @@ export default function RecurrenceSection() {
               ))}
             </svg>
 
-            {/* Métricas inferiores */}
+            {/* Pilares inferiores qualitativos */}
             <div className="grid grid-cols-3 gap-3 mt-5 pt-5 border-t border-slate-200 dark:border-white/[0.06]">
               {[
-                { label: 'MRR', value: 'R$ 18,4k', icon: Repeat },
-                { label: 'ARR', value: 'R$ 220k', icon: TrendingUp },
-                { label: 'Churn', value: '1.8%', icon: Users },
+                { label: 'Mensalidades', value: 'Automáticas', icon: Repeat },
+                { label: 'Meios', value: 'Cartão e Pix', icon: TrendingUp },
+                { label: 'Assinantes', value: 'Controle de uso', icon: Users },
               ].map((m) => (
                 <div key={m.label}>
                   <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
                     <m.icon className="w-3 h-3" strokeWidth={1.75} /> {m.label}
                   </div>
-                  <div className="text-base font-extrabold text-slate-900 dark:text-white tabular-nums">{m.value}</div>
+                  <div className="text-sm font-extrabold text-slate-900 dark:text-white">{m.value}</div>
                 </div>
               ))}
             </div>
@@ -103,22 +103,22 @@ export default function RecurrenceSection() {
             </span>
             <br />
             <span className="bg-gradient-to-r from-[#1D4ED8] to-[#2563EB] dark:from-[#60A5FA] dark:to-[#3B82F6] bg-clip-text text-transparent">
-              todo dia 1.
+              todo mês.
             </span>
           </h2>
           <p className="text-slate-600 dark:text-slate-300/80 text-base md:text-lg leading-relaxed mb-8">
-            Crie planos mensais (corte ilimitado, combos, premium) e cobre no automático via Asaas.
-            Sua barbearia para de depender da movimentação do dia.
+            Crie planos mensais de corte, barba ou combos e automatize a cobrança recorrente via Asaas.
+            Sua barbearia ganha previsibilidade sem depender apenas do movimento avulso do dia.
           </p>
 
           <div className="grid grid-cols-3 gap-4 mb-9">
             {[
-              { value: '3.2x', label: 'Mais previsibilidade' },
-              { value: '+ 47%', label: 'Ticket por cliente' },
-              { value: '< 2%', label: 'Churn mensal' },
+              { value: 'Previsível', label: 'Receita recorrente' },
+              { value: 'Automático', label: 'Renovação mensal' },
+              { value: 'Integrado', label: 'Controle na agenda' },
             ].map((s) => (
               <SpotlightCard key={s.label} className="rounded-xl p-4">
-                <div className="text-2xl font-extrabold bg-gradient-to-b from-slate-900 to-[#1D4ED8] dark:from-white dark:to-[#93C5FD] bg-clip-text text-transparent tabular-nums">
+                <div className="text-base sm:text-lg font-extrabold bg-gradient-to-b from-slate-900 to-[#1D4ED8] dark:from-white dark:to-[#93C5FD] bg-clip-text text-transparent">
                   {s.value}
                 </div>
                 <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400 mt-1">
@@ -128,7 +128,7 @@ export default function RecurrenceSection() {
             ))}
           </div>
 
-          <GlowButton to="/checkout">Quero faturar todo mês</GlowButton>
+          <GlowButton to="/checkout">Conhecer os planos</GlowButton>
         </BlurReveal>
       </div>
     </section>

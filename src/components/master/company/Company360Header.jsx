@@ -26,8 +26,25 @@ const fmtMoney = (v) =>
 const fmtNumber = (v) => Number(v || 0).toLocaleString('pt-BR');
 
 export default function Company360Header({ company, plan, counters, financial, lastActivity }) {
-  const statusInfo = statusConfig[company.status] || statusConfig.active;
-  const subStatusInfo = company.subscription_status ? subStatusConfig[company.subscription_status] : null;
+  const rawStatus = String(company?.status || '').trim().toLowerCase();
+  const subKey = String(company?.subscription_status || '').trim().toLowerCase();
+  const billKey = String(company?.billing_status || '').trim().toUpperCase();
+  const effectiveAccessStatus =
+    rawStatus === 'blocked' || billKey === 'BLOCKED'
+      ? 'blocked'
+      : rawStatus === 'inactive' ||
+        rawStatus === 'canceled' ||
+        rawStatus === 'cancelled' ||
+        company?.active === false ||
+        subKey === 'canceled' ||
+        subKey === 'cancelled' ||
+        billKey === 'CANCELED' ||
+        billKey === 'CANCELLED'
+      ? 'inactive'
+      : rawStatus || 'active';
+
+  const statusInfo = statusConfig[effectiveAccessStatus] || statusConfig.active;
+  const subStatusInfo = subKey ? subStatusConfig[subKey] : null;
 
   const kpis = [
     { icon: Users, label: 'Clientes', value: fmtNumber(counters?.total_customers) },

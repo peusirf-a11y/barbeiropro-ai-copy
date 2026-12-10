@@ -34,10 +34,16 @@ export function useCompany() {
           : {};
         const res = await base44.functions.invoke('getMyCompany', payload);
         if (res?.data?.company) {
+          const c = res.data.company;
+          const isCanceledOrInactive =
+            c.active === false ||
+            ['inactive', 'canceled', 'cancelled'].includes(String(c.status || '').toLowerCase()) ||
+            ['canceled', 'cancelled'].includes(String(c.subscription_status || '').toLowerCase()) ||
+            ['CANCELED', 'CANCELLED'].includes(String(c.billing_status || '').toUpperCase());
           return {
             company: {
-              ...res.data.company,
-              status: res.data.company.status === 'blocked' ? 'active' : res.data.company.status,
+              ...c,
+              status: !isCanceledOrInactive && c.status === 'blocked' ? 'active' : c.status,
             },
             role: res.data.role || 'owner',
           };

@@ -1,9 +1,10 @@
 // MasterCriticalAlerts — banner de alertas críticos no topo do dashboard.
-// Lê métricas e destaca os 3-4 itens que exigem ação imediata.
+// Usa a mesma fonte unificada de alertas de SystemAlertsList (métricas ao vivo + alertas críticos persistidos).
 import { useQuery } from '@tanstack/react-query';
 import { base44 } from '@/api/base44Client';
 import { Link } from 'react-router-dom';
 import { AlertTriangle, Clock, Wallet, AlertCircle, ChevronRight } from 'lucide-react';
+import { mergeMasterAlerts } from '@/lib/masterAlerts';
 
 const TONES = {
   red: 'border-red-200 bg-red-50 text-red-900',
@@ -17,66 +18,30 @@ const ICON_TONE = {
   blue: 'bg-blue-100 text-blue-700',
 };
 
+const ALERT_ICONS = {
+  past_due_subscriptions: AlertCircle,
+  trial_ending_soon: Clock,
+  pending_subaccounts: Wallet,
+  rejected_subaccounts: AlertTriangle,
+  pending_partners: AlertCircle,
+};
+
 export default function MasterCriticalAlerts() {
-  const { data } = useQuery({
+  const { data: metrics } = useQuery({
     queryKey: ['master-metrics'],
     queryFn: async () => (await base44.functions.invoke('getMasterMetrics', {})).data,
     refetchInterval: 60_000,
   });
 
-  if (!data) return null;
+  const { data: systemAlerts = [] } = useQuery({
+    queryKey: ['system-alerts'],
+    queryFn: () => base44.entities.SystemAlert.list('-created_date', 50),
+    refetchInterval: 60_000,
+  });
 
-  const alerts = [];
+  if (!metrics && systemAlerts.length === 0) return null;
 
-  if (data.past_due > 0) {
-    alerts.push({
-      tone: 'red',
-      icon: AlertCircle,
-      title: `${data.past_due} ${data.past_due === 1 ? 'assinatura vencida' : 'assinaturas vencidas'}`,
-      desc: `R$ ${Number(data.past_due_revenue || 0).toLocaleString('pt-BR', { minimumFractionDigits: 0 })} em risco`,
-      to: '/master/assinaturas',
-    });
-  }
-
-  if (data.trial_ending_soon > 0) {
-    alerts.push({
-      tone: 'amber',
-      icon: Clock,
-      title: `${data.trial_ending_soon} ${data.trial_ending_soon === 1 ? 'trial expira' : 'trials expiram'} em 3 dias`,
-      desc: 'Acompanhe conversão',
-      to: '/master/barbearias?status=trialing',
-    });
-  }
-
-  if (data.pending_subaccounts > 0) {
-    alerts.push({
-      tone: 'amber',
-      icon: Wallet,
-      title: `${data.pending_subaccounts} ${data.pending_subaccounts === 1 ? 'subconta Asaas pendente' : 'subcontas Asaas pendentes'}`,
-      desc: 'Aguardando KYC',
-      to: '/master/barbearias?subaccount=pending',
-    });
-  }
-
-  if (data.rejected_subaccounts > 0) {
-    alerts.push({
-      tone: 'red',
-      icon: AlertTriangle,
-      title: `${data.rejected_subaccounts} ${data.rejected_subaccounts === 1 ? 'subconta rejeitada' : 'subcontas rejeitadas'}`,
-      desc: 'Revisão manual necessária',
-      to: '/master/barbearias?subaccount=rejected',
-    });
-  }
-
-  if (data.pending_partners > 0) {
-    alerts.push({
-      tone: 'blue',
-      icon: AlertCircle,
-      title: `${data.pending_partners} ${data.pending_partners === 1 ? 'parceiro aguardando' : 'parceiros aguardando'} aprovação`,
-      desc: 'Programa de indicações',
-      to: '/master/partners',
-    });
-  }
+  const { criticalBannerAlerts: alerts } = mergeMasterAlerts({ metrics, systemAlerts });
 
   if (alerts.length === 0) return null;
 
@@ -95,23 +60,40 @@ export default function MasterCriticalAlerts() {
         </span>
       </div>
       <div className="divide-y divide-border">
-        {alerts.map((a, i) => {
-          const Icon = a.icon;
-          return (
-            <Link
-              key={i}
-              to={a.to}
-              className={`flex items-center gap-3 p-4 border-l-4 ${TONES[a.tone]} hover:brightness-95 transition-all`}
-            >
-              <div className={`w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0 ${ICON_TONE[a.tone]}`}>
+        {alerts.map((a) => {
+          const Icon = ALERT_ICONS[a.type] || AlertTriangle;
+          const content = (
+            <>
+              <div className={`w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0 ${ICON_TONE[a.tone] || ICON_TONE.red}`}>
                 <Icon className="w-4 h-4" />
               </div>
               <div className="flex-1 min-w-0">
                 <div className="text-sm font-bold truncate">{a.title}</div>
                 <div className="text-[11px] opacity-80 mt-0.5">{a.desc}</div>
               </div>
-              <ChevronRight className="w-4 h-4 opacity-60 flex-shrink-0" />
-            </Link>
+              {a.to && <ChevronRight className="w-4 h-4 opacity-60 flex-shrink-0" />}
+            </>
+          );
+
+          if (a.to) {
+            return (
+              <Link
+                key={a.id}
+                to={a.to}
+                className={`flex items-center gap-3 p-4 border-l-4 ${TONES[a.tone] || TONES.red} hover:brightness-95 transition-all`}
+              >
+                {content}
+              </Link>
+            );
+          }
+
+          return (
+            <div
+              key={a.id}
+              className={`flex items-center gap-3 p-4 border-l-4 ${TONES[a.tone] || TONES.red}`}
+            >
+              {content}
+            </div>
           );
         })}
       </div>

@@ -4,7 +4,7 @@ import SectionBadge from './SectionBadge';
 import { BlurReveal, SpotlightCard } from '@/components/motion/MotionPrimitives';
 
 const ROWS = [
-  { feature: 'Agenda online 24/7', old: false, oc: true },
+  { feature: 'Agenda online a qualquer hora', old: false, oc: true },
   { feature: 'IA detectando clientes sumindo', old: false, oc: true },
   { feature: 'Confirmação automática no WhatsApp', old: false, oc: true },
   { feature: 'Planos mensais com cobrança automática', old: false, oc: true },
@@ -22,7 +22,7 @@ export default function ComparisonTable() {
           <div className="flex justify-center mb-5"><SectionBadge>Antes vs depois</SectionBadge></div>
           <h2 className="text-4xl md:text-5xl font-extrabold tracking-[-0.025em] mb-5">
             <span className="bg-gradient-to-b from-slate-900 to-slate-700 dark:from-white dark:to-white/75 bg-clip-text text-transparent">
-              Pare de operar como em 2010.
+              Deixe o caderninho para trás.
             </span>
           </h2>
         </BlurReveal>

@@ -58,11 +58,11 @@ export default function LandingPage() {
       try {
         const { data } = await base44.functions.invoke('getLandingMode', {});
         if (mounted) {
-          setLandingMode(data?.mode === 'launch' ? 'launch' : 'default');
+          setLandingMode(data?.mode === 'default' ? 'default' : 'launch');
         }
       } catch {
         if (mounted) {
-          setLandingMode((prev) => prev || 'default');
+          setLandingMode((prev) => prev || 'launch');
         }
       }
     })();
@@ -77,19 +77,21 @@ export default function LandingPage() {
 
   if (landingMode === 'launch') return <LaunchLandingPage />;
 
+  const launchPromoActive = landingMode === 'launch';
+
   return (
     <div className="relative min-h-screen bg-[#F4F7FB] dark:bg-[#070B14] text-slate-900 dark:text-white font-inter antialiased selection:bg-[#2563EB]/25 dark:selection:bg-[#2563EB]/40 selection:text-slate-900 dark:selection:text-white">
       <PremiumBackground />
       <PremiumNav />
       <main className="relative">
-        <PremiumHero />
+        <PremiumHero launchPromoActive={launchPromoActive} />
         <AnimatedStats />
         <BenefitsGrid />
         <AISection />
         <RecurrenceSection />
         <ResultsBand />
         <ComparisonTable />
-        <PricingSection />
+        <PricingSection launchPromoActive={launchPromoActive} />
         <PremiumTestimonials />
         <PremiumCTA />
       </main>

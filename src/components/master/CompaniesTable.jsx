@@ -33,6 +33,10 @@ import ConfirmDestructiveDialog from '@/components/ConfirmDestructiveDialog';
 import { useToast } from '@/components/ui/use-toast';
 import { getTotpToken, clearTotpSession } from '@/lib/totpSession';
 import { calculateSubscriptionPrice } from '@/lib/planPricing';
+import {
+  resolveCompanyBillingClassification,
+  resolveCompanyPlanDisplay,
+} from '@/lib/masterSubscriptionStats';
 
 const statusConfig = {
   active: { label: 'Ativa', color: 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/40' },
@@ -53,45 +57,28 @@ const subscriptionStatusConfig = {
 };
 
 function resolveSubscriptionStatus(company) {
+  return resolveCompanyBillingClassification(company);
+}
+
+function resolveAccessStatus(company) {
+  const rawStatus = String(company?.status || '').trim().toLowerCase();
   const subStatus = String(company?.subscription_status || '').trim().toLowerCase();
   const billStatus = String(company?.billing_status || '').trim().toUpperCase();
-  const rawStatus = String(company?.status || '').trim().toLowerCase();
 
-  const hasCardOrSubscription = Boolean(
-    (company?.card_last_digits && String(company.card_last_digits).trim() !== '') ||
-      (company?.asaas_subscription_id && String(company.asaas_subscription_id).trim() !== '')
-  );
-  const isTrialExpired = Boolean(company?.trial_ends_at && new Date(company.trial_ends_at) < new Date());
-
-  if (rawStatus === 'blocked' || billStatus === 'BLOCKED') return 'BLOCKED';
-  if (subStatus === 'manual_active') return 'MANUAL_ACTIVE';
-  if (subStatus === 'pending_payment' || billStatus === 'PENDING') return 'PENDING_PAYMENT';
+  if (rawStatus === 'blocked' || billStatus === 'BLOCKED') return 'blocked';
   if (
+    rawStatus === 'inactive' ||
     rawStatus === 'canceled' ||
     rawStatus === 'cancelled' ||
-    (rawStatus === 'inactive' && subStatus !== 'pending_payment') ||
+    company?.active === false ||
     subStatus === 'canceled' ||
     subStatus === 'cancelled' ||
     billStatus === 'CANCELED' ||
     billStatus === 'CANCELLED'
   ) {
-    return 'CANCELED';
+    return 'inactive';
   }
-  if (rawStatus === 'overdue' || subStatus === 'overdue' || billStatus === 'OVERDUE') return 'OVERDUE';
-  if (rawStatus === 'past_due' || subStatus === 'past_due' || billStatus === 'PAST_DUE') return 'PAST_DUE';
-
-  const isPaying =
-    rawStatus === 'active' &&
-    (subStatus === 'active' || billStatus === 'ACTIVE') &&
-    hasCardOrSubscription;
-
-  if (isPaying) return 'ACTIVE';
-
-  if (isTrialExpired && !hasCardOrSubscription) {
-    return 'OVERDUE';
-  }
-
-  return 'TRIAL';
+  return rawStatus || 'active';
 }
 
 export default function CompaniesTable() {
@@ -290,22 +277,32 @@ export default function CompaniesTable() {
               activeUnitsCount: c.active_units_count,
               extraBranchesCount: c.extra_branches_count,
             });
+          const planDisplay = resolveCompanyPlanDisplay(c, pricing);
 
           return (
             <div className="flex flex-col gap-0.5">
-              <span
-                className={`text-[10px] font-bold px-2 py-0.5 rounded-full border inline-flex items-center gap-1 w-fit ${
-                  pricing.isExclusivo
-                    ? 'bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300 border-purple-200 dark:border-purple-800/40'
-                    : 'bg-[#EFF6FF] dark:bg-blue-950/40 text-[#2563EB] dark:text-blue-300 border-[#DBEAFE] dark:border-blue-800/40'
-                }`}
-              >
-                {c.plan_name || 'Starter'}
-              </span>
+              <div className="flex items-center gap-1 flex-wrap">
+                <span
+                  className={`text-[10px] font-bold px-2 py-0.5 rounded-full border inline-flex items-center gap-1 w-fit ${
+                    planDisplay.isCortesia
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/40'
+                      : pricing.isExclusivo
+                        ? 'bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300 border-purple-200 dark:border-purple-800/40'
+                        : 'bg-[#EFF6FF] dark:bg-blue-950/40 text-[#2563EB] dark:text-blue-300 border-[#DBEAFE] dark:border-blue-800/40'
+                  }`}
+                >
+                  {planDisplay.label}
+                </span>
+                {planDisplay.badge && (
+                  <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded-full border bg-slate-100 dark:bg-slate-800 text-[#59658F] dark:text-slate-300 border-[#E5E7EF] dark:border-slate-700">
+                    {planDisplay.badge}
+                  </span>
+                )}
+              </div>
               <span className="text-xs font-bold text-[#171827] dark:text-white tabular-nums mt-0.5">
-                {pricing.formattedTotalPrice}/mês
+                {planDisplay.formattedPrice}/mês
               </span>
-              {pricing.isExclusivo && pricing.extraBranches > 0 && (
+              {!planDisplay.isCortesia && pricing.isExclusivo && pricing.extraBranches > 0 && (
                 <span className="text-[10px] text-[#55596A] dark:text-[#8F9BBF] font-normal leading-tight tabular-nums">
                   +{pricing.extraBranches} filial(is)
                 </span>
@@ -353,7 +350,8 @@ export default function CompaniesTable() {
         header: 'Acesso',
         cell: ({ row }) => {
           const c = row.original;
-          const cfg = statusConfig[c.status] || statusConfig.active;
+          const accessStatus = resolveAccessStatus(c);
+          const cfg = statusConfig[accessStatus] || statusConfig.active;
           return (
             <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full inline-flex items-center ${cfg.color}`}>
               {cfg.label}
@@ -366,7 +364,8 @@ export default function CompaniesTable() {
         header: 'Ações Corporativas',
         cell: ({ row }) => {
           const c = row.original;
-          const isBlockedOrInactive = c.status === 'blocked' || c.status === 'inactive';
+          const accessStatus = resolveAccessStatus(c);
+          const isBlockedOrInactive = accessStatus === 'blocked' || accessStatus === 'inactive';
           return (
             <div className="relative z-10 flex items-center gap-1.5 flex-wrap">
               {/* Botão Detalhes */}
@@ -519,7 +518,8 @@ export default function CompaniesTable() {
         {!isLoading && items.map((c) => {
           const subStatusKey = resolveSubscriptionStatus(c);
           const subCfg = subscriptionStatusConfig[subStatusKey] || subscriptionStatusConfig.ACTIVE;
-          const cfg = statusConfig[c.status] || statusConfig.active;
+          const accessStatus = resolveAccessStatus(c);
+          const cfg = statusConfig[accessStatus] || statusConfig.active;
           const pricing =
             c.subscription_pricing ||
             calculateSubscriptionPrice({
@@ -581,7 +581,7 @@ export default function CompaniesTable() {
 
               {/* Botões de Ação Móvel */}
               {(() => {
-                const isBlockedOrInactive = c.status === 'blocked' || c.status === 'inactive';
+                const isBlockedOrInactive = accessStatus === 'blocked' || accessStatus === 'inactive';
                 return (
                   <div className="relative z-10 grid grid-cols-2 gap-2 pt-1">
                     <button

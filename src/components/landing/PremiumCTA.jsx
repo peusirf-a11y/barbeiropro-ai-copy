@@ -25,8 +25,7 @@ export default function PremiumCTA() {
           </h2>
 
           <p className="text-slate-600 dark:text-slate-300/80 text-base md:text-xl max-w-2xl mx-auto mb-10 leading-relaxed">
-            Junte-se a <span className="text-slate-900 dark:text-white font-bold tabular-nums">2.400+ barbearias</span> que decidiram parar de operar no improviso
-            e começar a faturar como um SaaS.
+            Estruture sua agenda online, automatize confirmações no WhatsApp e gerencie planos mensais recorrentes em um único painel.
           </p>
 
           <div className="flex flex-col sm:flex-row items-center justify-center gap-3 mb-6">

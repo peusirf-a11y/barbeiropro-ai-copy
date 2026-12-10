@@ -392,6 +392,7 @@ export default function AppAssinatura() {
         company_id: company?.id || activeCompanyId,
         subscription_id: company?.asaas_subscription_id || null,
         email: company?.owner_email || user?.email || null,
+        immediate: true,
       });
 
       if (!res?.data?.success) {
@@ -407,6 +408,8 @@ export default function AppAssinatura() {
             JSON.stringify({
               ...parsed,
               asaas_subscription_id: null,
+              status: 'inactive',
+              active: false,
               subscription_status: 'canceled',
               billing_status: 'CANCELED',
             })
@@ -418,6 +421,9 @@ export default function AppAssinatura() {
       setShowCancelModal(false);
       qc.invalidateQueries({ queryKey: ['subscription-company-details'] });
       qc.invalidateQueries({ queryKey: ['my-company'] });
+      qc.invalidateQueries({ queryKey: ['private-route-company'] });
+      qc.invalidateQueries({ queryKey: ['master-companies'] });
+      qc.invalidateQueries({ queryKey: ['master-company-360'] });
       await refetchCompany();
 
       toast({

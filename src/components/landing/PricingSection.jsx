@@ -7,7 +7,7 @@ import SectionBadge from './SectionBadge';
 import GlowButton from './GlowButton';
 import { BlurReveal, SpotlightCard } from '@/components/motion/MotionPrimitives';
 
-const PLANS = [
+const BASE_PLANS = [
   {
     id: 'classico',
     key: 'classico',
@@ -31,7 +31,7 @@ const PLANS = [
       },
       {
         title: 'Agendamentos online ilimitados',
-        desc: 'Receba marcações 24h por dia sem limite de volume mensal.',
+        desc: 'Receba marcações pelo seu link sem limite de volume mensal.',
         tag: 'Agenda Online',
       },
       {
@@ -65,17 +65,17 @@ const PLANS = [
     id: 'master',
     key: 'master',
     name: 'Plano Master',
-    tag: 'Oferta de Lançamento',
+    tag: 'Mais Popular',
     icon: Zap,
     desc: 'Para barbearias em expansão que querem fidelizar clientes com IA e automatizar comissões da equipe.',
-    originalPrice: '119,00',
-    price: '79',
+    originalPrice: null,
+    price: '119',
     cents: ',00',
     billing: '/mês',
-    periodNote: 'Preço promocional nos primeiros 3 meses (depois R$ 119,00/mês)',
+    periodNote: 'Sem fidelidade · Cancele quando quiser',
     highlight: true,
-    badge: 'OFERTA DE LANÇAMENTO · MAIS POPULAR',
-    ctaText: 'Aproveitar Oferta Master',
+    badge: 'MAIS POPULAR',
+    ctaText: 'Começar com Master',
     ctaLink: '/register?plan=master',
     features: [
       {
@@ -90,7 +90,7 @@ const PLANS = [
       },
       {
         title: 'CRM de retenção inteligente (IA anti-churn)',
-        desc: 'Identifica clientes ausentes há mais de 30 dias e dispara ações de recuperação.',
+        desc: 'Identifica clientes sem retorno recente e prepara ações de recuperação.',
         tag: 'Premium · IA Retenção',
       },
       {
@@ -105,7 +105,7 @@ const PLANS = [
       },
       {
         title: 'Automação de mensagens e pós-atendimento',
-        desc: 'Lembretes, confirmação de presença e coleta de avaliações 5 estrelas via WhatsApp.',
+        desc: 'Lembretes, confirmação de presença e coleta de avaliações via WhatsApp.',
         tag: 'Plano Master · Automação',
       },
       {
@@ -170,7 +170,21 @@ const PLANS = [
   },
 ];
 
-export default function PricingSection() {
+export default function PricingSection({ launchPromoActive = false }) {
+  const plans = BASE_PLANS.map((plan) => {
+    if (plan.key !== 'master' || !launchPromoActive) return plan;
+    return {
+      ...plan,
+      tag: 'Oferta de Lançamento',
+      originalPrice: '119,00',
+      price: '79',
+      periodNote: 'Preço promocional nos primeiros 3 meses (depois R$ 119,00/mês)',
+      badge: 'OFERTA DE LANÇAMENTO · MAIS POPULAR',
+      ctaText: 'Aproveitar Oferta Master',
+      ctaLink: '/register?plan=master&promo=lancamento',
+    };
+  });
+
   return (
     <section id="precos" className="relative py-24 md:py-32 px-5 md:px-8 overflow-hidden">
       {/* Luz ambiente de fundo */}
@@ -197,7 +211,7 @@ export default function PricingSection() {
 
         {/* Grade Responsiva de Cartões */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 lg:gap-7 items-stretch">
-          {PLANS.map((plan, index) => {
+          {plans.map((plan, index) => {
             const Icon = plan.icon;
             const isMaster = plan.highlight;
 
@@ -270,8 +284,8 @@ export default function PricingSection() {
                               <span className="text-xs text-slate-500 dark:text-slate-400 line-through tabular-nums">
                                 De R$ {plan.originalPrice}
                               </span>
-                              <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-500/30 tabular-nums">
-                                -33% OFF
+                              <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-500/30">
+                                PREÇO DE LANÇAMENTO
                               </span>
                             </div>
                           )}
@@ -405,7 +419,7 @@ export default function PricingSection() {
                 </div>
                 <div>
                   <p className="text-xs font-bold text-slate-900 dark:text-white">Sem Fidelidade ou Multas</p>
-                  <p className="text-[11px] text-slate-600 dark:text-slate-300/80">Cancele quando desejar em 1 clique</p>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300/80">Cancele quando desejar direto no painel</p>
                 </div>
               </div>
 
@@ -417,7 +431,7 @@ export default function PricingSection() {
                 </div>
                 <div>
                   <p className="text-xs font-bold text-slate-900 dark:text-white">Ativação Imediata</p>
-                  <p className="text-[11px] text-slate-600 dark:text-slate-300/80">Configure sua barbearia em 2 minutos</p>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300/80">Configure sua barbearia rapidamente</p>
                 </div>
               </div>
             </div>

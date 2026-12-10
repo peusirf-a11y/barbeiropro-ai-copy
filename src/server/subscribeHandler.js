@@ -140,13 +140,66 @@ export async function handleSyncAsaasSubscription(payload = {}) {
       billingMeta.asaas_subscription_id ||
       null;
 
+    const isLocallyCanceled =
+      String(compRow?.subscription_status || '').toLowerCase() === 'canceled' ||
+      String(compRow?.subscription_status || '').toLowerCase() === 'cancelled' ||
+      String(compRow?.billing_status || '').toUpperCase() === 'CANCELED' ||
+      String(compRow?.billing_status || '').toUpperCase() === 'CANCELLED' ||
+      String(billingMeta.subscription_status || '').toLowerCase() === 'canceled' ||
+      String(billingMeta.billing_status || '').toUpperCase() === 'CANCELED';
+
     if (!subId || candidateKeys.length === 0) {
+      let normalizedCompany = compRow || null;
+      if (compRow?.id && isLocallyCanceled) {
+        const needsDeactivation =
+          (compRow.status !== 'inactive' && compRow.status !== 'blocked') ||
+          compRow.active !== false ||
+          String(compRow.subscription_status || '').toLowerCase() !== 'canceled' ||
+          String(compRow.billing_status || '').toUpperCase() !== 'CANCELED';
+
+        const cancelPatch = {
+          status: compRow.status === 'blocked' ? 'blocked' : 'inactive',
+          active: false,
+          subscription_status: 'canceled',
+          billing_status: 'CANCELED',
+          business_hours: {
+            ...(compRow.business_hours || {}),
+            _billing: {
+              ...billingMeta,
+              subscription_status: 'canceled',
+              billing_status: 'CANCELED',
+            },
+          },
+          updated_at: new Date().toISOString(),
+        };
+
+        if (needsDeactivation && compRow.id !== 'comp_demo_01') {
+          const patchCopy = { ...cancelPatch };
+          for (let attempt = 0; attempt < 10; attempt++) {
+            const res = await sb.from('companies').update(patchCopy).eq('id', compRow.id);
+            if (!res.error) break;
+            const matchCol =
+              res.error.message?.match(/Could not find the '([^']+)' column/i) ||
+              res.error.message?.match(/column "([^"]+)" of relation "[^"]+" does not exist/i) ||
+              res.error.message?.match(/column "([^"]+)" does not exist/i);
+            if (matchCol && matchCol[1] && matchCol[1] in patchCopy) {
+              delete patchCopy[matchCol[1]];
+              continue;
+            }
+            break;
+          }
+        }
+
+        normalizedCompany = { ...compRow, ...cancelPatch };
+        delete normalizedCompany.asaas_api_key;
+      }
+
       return {
         status: 200,
         body: {
           success: true,
           synced: false,
-          company: compRow || null,
+          company: normalizedCompany,
         },
       };
     }
@@ -357,6 +410,13 @@ export async function handleSyncAsaasSubscription(payload = {}) {
     const updatedFields = {
       subscription_status: subscriptionStatus,
       billing_status: billingStatus,
+      ...(alreadyCanceled
+        ? {
+            status: compRow?.status === 'blocked' ? 'blocked' : 'inactive',
+            active: false,
+            asaas_subscription_id: null,
+          }
+        : {}),
       ...(cardLastDigits ? { card_last_digits: cardLastDigits } : {}),
       ...(cardBrand ? { card_brand: cardBrand } : {}),
       ...(currentPeriodEnd ? { current_period_end: currentPeriodEnd } : {}),
@@ -862,14 +922,13 @@ export async function handleCancelAsaasSubscription(payload = {}, authHeader = '
     }
 
     const canceledAtIso = new Date().toISOString();
-    const hasFuturePeriodEnd =
-      compRow?.current_period_end && new Date(compRow.current_period_end) > new Date();
-    const nextCompanyStatus = payload.immediate === true || !hasFuturePeriodEnd ? 'inactive' : 'active';
+    const nextCompanyStatus = 'inactive';
 
     const updatedFields = {
       subscription_status: 'canceled',
       billing_status: 'CANCELED',
       status: nextCompanyStatus,
+      active: false,
       asaas_subscription_id: null,
       business_hours: {
         ...(compRow?.business_hours || {}),

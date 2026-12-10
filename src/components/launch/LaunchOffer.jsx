@@ -37,7 +37,7 @@ const INCLUDED = [
   },
 ];
 
-export default function LaunchOffer({ vagasRestantes }) {
+export default function LaunchOffer() {
   return (
     <section id="precos" data-section="oferta" className="relative py-24 px-5 md:px-8">
       <div className="max-w-4xl mx-auto">
@@ -76,7 +76,7 @@ export default function LaunchOffer({ vagasRestantes }) {
               <div>
                 <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-100 border border-amber-300 text-amber-900 dark:bg-amber-400/15 dark:border-amber-400/30 text-[10px] font-bold uppercase tracking-wider dark:text-amber-200 mb-3">
                   <span className="w-1.5 h-1.5 rounded-full bg-amber-600 dark:bg-amber-300" />
-                  <span>OFERTA DE LANÇAMENTO ATIVA · Restam <strong className="tabular-nums">{vagasRestantes}</strong> vagas</span>
+                  <span>OFERTA DE LANÇAMENTO ATIVA · CONDIÇÃO ESPECIAL</span>
                 </div>
 
                 <div className="text-xs font-semibold text-slate-500 dark:text-white/45 line-through mb-1 tabular-nums">

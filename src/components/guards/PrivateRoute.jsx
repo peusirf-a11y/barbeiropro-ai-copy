@@ -5,7 +5,7 @@ import { useEffect } from 'react';
 import { base44 } from '@/api/base44Client';
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
 import { isRouteAllowedByPlan } from '@/lib/featureGate';
-import { isRouteBlockedByPastDue } from '@/lib/billingMode';
+import { isHardBlocked, isRouteBlockedByPastDue } from '@/lib/billingMode';
 import { isSuperAdmin } from '@/lib/permissions';
 import { getPartnerToken, getSavedPartner } from '@/hooks/usePartnerAuth';
 
@@ -100,7 +100,7 @@ export default function PrivateRoute({ children }) {
   const ownerCompany =
     strictlyOwnedCompany ||
     (!isTeamMemberOnly && !isExclusivelyPartner && companies.length > 0
-      ? companies.find((c) => String(c.status || '').toLowerCase() !== 'blocked') || companies[0]
+      ? companies.find((c) => !isHardBlocked(c)) || companies[0]
       : null);
 
   const teamCompany = teamMember?.company_id
@@ -173,8 +173,15 @@ export default function PrivateRoute({ children }) {
     return <Navigate to="/parceiro/dashboard?forbidden=403" replace />;
   }
 
-  // Colaborador / Barbeiro não passa por Onboarding de dono, mas ainda obedece o plano da empresa
+  const isAccessBypassRoute =
+    location.pathname.startsWith('/app/assinatura-bloqueada') ||
+    location.pathname.startsWith('/app/configuracoes/assinatura');
+
+  // Colaborador / Barbeiro não passa por Onboarding de dono, mas obedece bloqueio de acesso e plano da empresa
   if (isTeamMemberOnly) {
+    if (myCompany && isHardBlocked(myCompany) && !location.pathname.startsWith('/app/assinatura-bloqueada')) {
+      return <Navigate to="/app/assinatura-bloqueada" replace />;
+    }
     if (myCompany && !isRouteAllowedByPlan(location.pathname, plan || null, myCompany)) {
       return <Navigate to="/app/agenda" replace />;
     }
@@ -183,6 +190,10 @@ export default function PrivateRoute({ children }) {
 
   // Proprietário da barbearia
   if (myCompany) {
+    if (isHardBlocked(myCompany) && !isAccessBypassRoute) {
+      return <Navigate to="/app/assinatura-bloqueada" replace />;
+    }
+
     const isCompleted = Boolean(
       myCompany.onboarding_completed === true ||
         myCompany.active === true ||
@@ -191,15 +202,15 @@ export default function PrivateRoute({ children }) {
         (myCompany.slug && localStorage.getItem(`barberpass_onboarding_completed_slug_${myCompany.slug}`) === 'true')
     );
 
-    if (!isCompleted) {
+    if (!isCompleted && !isAccessBypassRoute) {
       return <Navigate to="/onboarding" replace />;
     }
 
-    if (!isRouteAllowedByPlan(location.pathname, plan || null, myCompany)) {
+    if (!isAccessBypassRoute && !isRouteAllowedByPlan(location.pathname, plan || null, myCompany)) {
       return <Navigate to="/app/configuracoes/assinatura?upgrade=1" replace />;
     }
 
-    if (isRouteBlockedByPastDue(location.pathname, myCompany)) {
+    if (!isAccessBypassRoute && isRouteBlockedByPastDue(location.pathname, myCompany)) {
       return <Navigate to="/app/configuracoes/assinatura?upgrade=1" replace />;
     }
   }

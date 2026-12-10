@@ -325,6 +325,19 @@ function buildDefaultGovernanceFixtures(tableName) {
         created_at: isoAgo(10080),
         created_date: isoAgo(10080),
       },
+      {
+        id: 'flag-std-landing-mode',
+        key: 'landing_mode',
+        name: 'Landing de Lançamento (Master R$ 79,00/mês)',
+        description: 'Quando ativada, /landing exibe a landing de lançamento e ativa a promoção Master R$ 79,00/mês nos primeiros 3 meses (depois R$ 119,00/mês) com 7 dias grátis.',
+        category: 'comercial',
+        experimental: false,
+        enabled: true,
+        scope: 'global',
+        target_ids: [],
+        created_at: isoAgo(10080),
+        created_date: isoAgo(10080),
+      },
     ];
   }
 
@@ -340,11 +353,17 @@ function getLocalTable(tableName) {
     if (Array.isArray(parsed) && parsed.length > 0) {
       if (defaults.length > 0) {
         const seenIds = new Set(parsed.filter(Boolean).map((item) => String(item.id)));
+        const seenKeys =
+          tableName === 'feature_flags'
+            ? new Set(parsed.filter((item) => item && item.key).map((item) => String(item.key)))
+            : null;
         const merged = [...parsed];
         for (const defItem of defaults) {
-          if (defItem && defItem.id && !seenIds.has(String(defItem.id))) {
+          const dupByKey = seenKeys && defItem?.key && seenKeys.has(String(defItem.key));
+          if (defItem && defItem.id && !seenIds.has(String(defItem.id)) && !dupByKey) {
             merged.push(defItem);
             seenIds.add(String(defItem.id));
+            if (seenKeys && defItem.key) seenKeys.add(String(defItem.key));
           }
         }
         return merged;
@@ -993,6 +1012,9 @@ export class EntityRepository {
             (rr && rr.id ? localMap.get(String(rr.id)) : null) ||
             (localKeyMap && rr && rr.key ? localKeyMap.get(String(rr.key)) : null);
           if (!lr) return rr;
+          if (this.tableName === 'feature_flags') {
+            return this._normalizeRow({ ...lr, ...rr, id: rr.id || lr.id });
+          }
           return this._normalizeRow({ ...rr, ...lr, id: rr.id || lr.id });
         });
         const seen = new Set(remoteRows.map(r => String(r.id)));
@@ -1174,19 +1196,34 @@ export class EntityRepository {
         const localMap = new Map(
           allLocalRows.filter(lr => lr && lr.id).map(lr => [String(lr.id), lr])
         );
+        const localKeyMap =
+          this.tableName === 'feature_flags'
+            ? new Map(allLocalRows.filter(lr => lr && lr.key).map(lr => [String(lr.key), lr]))
+            : null;
         remoteRows = remoteRows
           .map(rr => {
-            const lr = rr && rr.id ? localMap.get(String(rr.id)) : null;
+            const lr =
+              (rr && rr.id ? localMap.get(String(rr.id)) : null) ||
+              (localKeyMap && rr && rr.key ? localKeyMap.get(String(rr.key)) : null);
             if (!lr) return rr;
+            if (this.tableName === 'feature_flags') {
+              return this._normalizeRow({ ...lr, ...rr, id: rr.id || lr.id });
+            }
             return this._normalizeRow({ ...rr, ...lr });
           })
           .filter(matchLocalCriteria);
         const localRows = allLocalRows.filter(matchLocalCriteria);
         const seen = new Set(remoteRows.map(r => String(r.id)));
+        const seenKeys =
+          this.tableName === 'feature_flags'
+            ? new Set(remoteRows.filter(r => r && r.key).map(r => String(r.key)))
+            : null;
         for (const lr of localRows) {
-          if (lr && lr.id && !seen.has(String(lr.id))) {
+          const dupByKey = seenKeys && lr?.key && seenKeys.has(String(lr.key));
+          if (lr && lr.id && !seen.has(String(lr.id)) && !dupByKey) {
             remoteRows.push(lr);
             seen.add(String(lr.id));
+            if (seenKeys && lr.key) seenKeys.add(String(lr.key));
           }
         }
       }

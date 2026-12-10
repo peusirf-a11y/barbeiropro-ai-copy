@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import Logo from '@/components/Logo';
 import { CheckCircle, ArrowLeft, Shield, Star, Zap, Lock, Rocket } from 'lucide-react';
 import CardPaymentFormAsaas from '@/components/booking/CardPaymentFormAsaas';
 import { usePublicPlans } from '@/hooks/usePublicPlans';
+import { base44 } from '@/api/base44Client';
 
 // Oferta de lançamento: Plano Master por R$ 79,00/mês nos primeiros 3 meses, depois R$ 119,00/mês, com 7 dias grátis.
 const LAUNCH_PROMO = {
@@ -30,6 +31,22 @@ function isPromoDisabledInUrl() {
   const params = new URLSearchParams(window.location.search);
   const promoParam = (params.get('promo') || '').toLowerCase();
   return promoParam === 'none' || promoParam === 'off';
+}
+
+function getInitialLaunchModeActive() {
+  if (typeof window === 'undefined') return true;
+  try {
+    const direct = localStorage.getItem('ocorte_landing_mode');
+    if (direct === 'default') return false;
+    if (direct === 'launch') return true;
+    const rawFlags = localStorage.getItem('barberpass_local_feature_flags');
+    if (rawFlags) {
+      const flags = JSON.parse(rawFlags);
+      const match = Array.isArray(flags) && flags.find((f) => f && f.key === 'landing_mode');
+      if (match) return Boolean(match.enabled);
+    }
+  } catch (_) {}
+  return true;
 }
 
 function getPromoFromUrl() {
@@ -159,6 +176,7 @@ export default function Checkout() {
   const [selectedPlan, setSelectedPlan] = useState(getInitialPlan());
   const [startedWithLaunch] = useState(() => Boolean(getPromoFromUrl()));
   const [promoDisabled] = useState(() => isPromoDisabledInUrl());
+  const [launchModeActive, setLaunchModeActive] = useState(() => getInitialLaunchModeActive());
   const [referredBy] = useState(getReferralFromUrlOrStorage());
   const { plans: dbPlans, isLoading: loadingPlans } = usePublicPlans();
   const PLANS = mapDbPlansToUi(dbPlans);
@@ -172,8 +190,24 @@ export default function Checkout() {
   const [error, setError] = useState('');
   const [stage, setStage] = useState('form'); // 'form' = dados cadastrais | 'method' = cartão de crédito
 
+  // Sincroniza o estado da oferta de lançamento com a fonte única de verdade (`landing_mode`)
+  useEffect(() => {
+    let mounted = true;
+    base44.functions
+      .invoke('getLandingMode', {})
+      .then((res) => {
+        if (mounted && (res?.data?.mode === 'default' || res?.data?.mode === 'launch')) {
+          setLaunchModeActive(res.data.mode === 'launch');
+        }
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
   const isMasterSelected = selectedPlan === 'master' || selectedPlan === 'pro';
-  const promo = !promoDisabled && isMasterSelected ? LAUNCH_PROMO : null;
+  const promo = !promoDisabled && launchModeActive && isMasterSelected ? LAUNCH_PROMO : null;
   const isLaunch = Boolean(promo) && isMasterSelected;
   const masterPlan = PLANS.find(p => p.key === 'master') || PLANS_FALLBACK[1];
   const plan = isLaunch
@@ -452,33 +486,37 @@ export default function Checkout() {
           <div className="order-1 lg:order-2">
             <div className="bg-white dark:bg-[#0B1121] rounded-2xl border border-black/8 dark:border-white/10 p-5 sm:p-7 shadow-card">
               {/* Plan picker */}
-              {!startedWithLaunch && (
+              {!(startedWithLaunch && launchModeActive) && (
                 <div className="mb-6">
                   <div className="text-xs font-bold text-gray-500 dark:text-slate-400 uppercase tracking-wider mb-3">Escolha seu plano</div>
                   <div className="grid grid-cols-3 gap-2">
-                    {PLANS.map(p => (
-                      <button
-                        key={p.key}
-                        type="button"
-                        onClick={() => setSelectedPlan(p.key)}
-                        className={`relative text-center px-2 py-3 rounded-xl border-2 transition-all cursor-pointer ${
-                          selectedPlan === p.key
-                            ? 'border-[#2563EB] bg-[#2563EB]/5 dark:bg-blue-500/15'
-                            : 'border-black/8 dark:border-white/10 hover:border-black/20 dark:hover:border-white/25'
-                        }`}
-                      >
-                        {p.highlight && (
-                          <span className="absolute -top-2 left-1/2 -translate-x-1/2 bg-[#2563EB] text-white text-[9px] font-bold px-2 py-0.5 rounded-full whitespace-nowrap">
-                            RECOMENDADO
-                          </span>
-                        )}
-                        <div className="text-xs font-bold text-[#0F172A] dark:text-white">{p.name}</div>
-                        <div className="text-base font-black text-[#0F172A] dark:text-white mt-0.5">
-                          {loadingPlans ? '—' : `R$ ${formatCurrencyBRL(p.price)}`}
-                        </div>
-                        <div className="text-[10px] text-gray-400 dark:text-slate-400">/mês</div>
-                      </button>
-                    ))}
+                    {PLANS.map(p => {
+                      const isMasterPromoCard = p.key === 'master' && launchModeActive && !promoDisabled;
+                      const pickerPrice = isMasterPromoCard ? LAUNCH_PROMO.price : p.price;
+                      return (
+                        <button
+                          key={p.key}
+                          type="button"
+                          onClick={() => setSelectedPlan(p.key)}
+                          className={`relative text-center px-2 py-3 rounded-xl border-2 transition-all cursor-pointer ${
+                            selectedPlan === p.key
+                              ? 'border-[#2563EB] bg-[#2563EB]/5 dark:bg-blue-500/15'
+                              : 'border-black/8 dark:border-white/10 hover:border-black/20 dark:hover:border-white/25'
+                          }`}
+                        >
+                          {p.highlight && (
+                            <span className="absolute -top-2 left-1/2 -translate-x-1/2 bg-[#2563EB] text-white text-[9px] font-bold px-2 py-0.5 rounded-full whitespace-nowrap">
+                              RECOMENDADO
+                            </span>
+                          )}
+                          <div className="text-xs font-bold text-[#0F172A] dark:text-white">{p.name}</div>
+                          <div className="text-base font-black text-[#0F172A] dark:text-white mt-0.5">
+                            {loadingPlans && !isMasterPromoCard ? '—' : `R$ ${formatCurrencyBRL(pickerPrice)}`}
+                          </div>
+                          <div className="text-[10px] text-gray-400 dark:text-slate-400">/mês</div>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               )}

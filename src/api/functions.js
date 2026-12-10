@@ -5,6 +5,10 @@ import entities, { Plan, CustomerPlan, CustomerSubscription, Company, BarberCred
 import { supabase, isSupabaseConfigured } from '@/lib/supabaseClient';
 import { calculateSubscriptionPrice } from '@/lib/planPricing';
 import {
+  resolveCompanyMonthlyPricing,
+  summarizeCompanySubscriptions,
+} from '@/lib/masterSubscriptionStats';
+import {
   resolvePlanAllowedWeekdays,
   formatAllowedWeekdaysError,
   toBrasiliaDateParts,
@@ -121,7 +125,17 @@ export async function resolveCompanyId(payload = {}) {
   }
 
   if (companies.length > 0) {
-    const activeComp = companies.find((c) => String(c.status || '').toLowerCase() !== 'blocked');
+    const activeComp = companies.find((c) => {
+      const st = String(c.status || '').toLowerCase();
+      const subSt = String(c.subscription_status || '').toLowerCase();
+      const billSt = String(c.billing_status || '').toUpperCase();
+      return (
+        c.active !== false &&
+        !['blocked', 'inactive', 'canceled', 'cancelled'].includes(st) &&
+        !['canceled', 'cancelled'].includes(subSt) &&
+        !['CANCELED', 'CANCELLED', 'BLOCKED'].includes(billSt)
+      );
+    });
     return (activeComp || companies[0]).id;
   }
   return 'comp_demo_01';
@@ -1072,6 +1086,74 @@ export async function invokeFunction(functionName, payload = {}) {
         const nextMode = payload?.mode === 'launch' ? 'launch' : 'default';
         const enabled = nextMode === 'launch';
 
+        let remotePersisted = false;
+        let remoteErrorMessage = null;
+
+        if (isSupabaseConfigured && supabase) {
+          // Persiste exclusivamente nos planos da plataforma SaaS (company_id IS NULL)
+          try {
+            const { data: planRows, error: planReadErr } = await supabase
+              .from('plans')
+              .select('id, limits, company_id')
+              .is('company_id', null)
+              .limit(50);
+            if (planReadErr) {
+              remoteErrorMessage = planReadErr.message;
+            } else if (Array.isArray(planRows) && planRows.length > 0) {
+              let plansUpdated = 0;
+              for (const plan of planRows) {
+                const nextLimits = {
+                  ...(plan.limits && typeof plan.limits === 'object' ? plan.limits : {}),
+                  _landing_mode: nextMode,
+                };
+                const { error: planWriteErr } = await supabase
+                  .from('plans')
+                  .update({ limits: nextLimits })
+                  .eq('id', plan.id)
+                  .is('company_id', null);
+                if (planWriteErr) {
+                  remoteErrorMessage = planWriteErr.message;
+                } else {
+                  plansUpdated += 1;
+                }
+              }
+              if (plansUpdated > 0) remotePersisted = true;
+            }
+          } catch (err) {
+            remoteErrorMessage = err?.message || 'Falha ao atualizar planos';
+          }
+
+          // Persiste também em companies.business_hours._landing_mode como redundância consistente
+          try {
+            const { data: compRows, error: compReadErr } = await supabase
+              .from('companies')
+              .select('id, business_hours')
+              .limit(100);
+            if (!compReadErr && Array.isArray(compRows) && compRows.length > 0) {
+              let compsUpdated = 0;
+              for (const comp of compRows) {
+                const nextBh = {
+                  ...(comp.business_hours && typeof comp.business_hours === 'object'
+                    ? comp.business_hours
+                    : {}),
+                  _landing_mode: nextMode,
+                };
+                const { error: compWriteErr } = await supabase
+                  .from('companies')
+                  .update({ business_hours: nextBh })
+                  .eq('id', comp.id);
+                if (!compWriteErr) compsUpdated += 1;
+                else if (!remoteErrorMessage) remoteErrorMessage = compWriteErr.message;
+              }
+              if (compsUpdated > 0) remotePersisted = true;
+            }
+          } catch (_) {}
+
+          if (!remotePersisted && remoteErrorMessage) {
+            throw new Error(`Não foi possível salvar no Supabase: ${remoteErrorMessage}`);
+          }
+        }
+
         try {
           if (typeof window !== 'undefined') {
             localStorage.setItem('ocorte_landing_mode', nextMode);
@@ -1091,61 +1173,16 @@ export async function invokeFunction(functionName, payload = {}) {
               key: 'landing_mode',
               enabled,
               scope: 'global',
-              description: 'Quando ativada, /landing exibe a landing de lançamento (R$ 49/mês).',
+              description: 'Quando ativada, /landing exibe a landing de lançamento (Plano Master R$ 79,00/mês nos primeiros 3 meses, depois R$ 119,00/mês, 7 dias grátis).',
             });
           }
         } catch (_) {}
-
-        if (isSupabaseConfigured && supabase) {
-          // Persiste exclusivamente nos planos da plataforma SaaS (company_id IS NULL)
-          try {
-            const { data: planRows } = await supabase
-              .from('plans')
-              .select('id, limits, company_id')
-              .is('company_id', null)
-              .limit(50);
-            if (Array.isArray(planRows) && planRows.length > 0) {
-              for (const plan of planRows) {
-                const nextLimits = {
-                  ...(plan.limits && typeof plan.limits === 'object' ? plan.limits : {}),
-                  _landing_mode: nextMode,
-                };
-                await supabase
-                  .from('plans')
-                  .update({ limits: nextLimits })
-                  .eq('id', plan.id)
-                  .is('company_id', null);
-              }
-            }
-          } catch (_) {}
-
-          // Persiste também em companies.business_hours._landing_mode como redundância
-          try {
-            const { data: compRows } = await supabase
-              .from('companies')
-              .select('id, business_hours')
-              .limit(3);
-            if (Array.isArray(compRows) && compRows.length > 0) {
-              for (const comp of compRows) {
-                const nextBh = {
-                  ...(comp.business_hours && typeof comp.business_hours === 'object'
-                    ? comp.business_hours
-                    : {}),
-                  _landing_mode: nextMode,
-                };
-                await supabase
-                  .from('companies')
-                  .update({ business_hours: nextBh })
-                  .eq('id', comp.id);
-              }
-            }
-          } catch (_) {}
-        }
 
         return {
           data: {
             success: true,
             mode: nextMode,
+            remote_persisted: remotePersisted,
             flag_id: flagRecord?.id || null,
           },
         };
@@ -1212,29 +1249,22 @@ export async function invokeFunction(functionName, payload = {}) {
           }
         }
 
-        // 4. Fallback para FeatureFlag / localStorage local
+        // 4. Fallback para FeatureFlag local (inclui fixture padrão enabled: true => 'launch')
         let localMode = null;
         try {
-          if (typeof window !== 'undefined') {
+          const flags = await entities.FeatureFlag.filter({ key: 'landing_mode' });
+          if (flags && flags[0]) {
+            localMode = flags[0].enabled ? 'launch' : 'default';
+          }
+          if (!localMode && typeof window !== 'undefined') {
             const direct = localStorage.getItem('ocorte_landing_mode');
             if (direct === 'launch' || direct === 'default') {
               localMode = direct;
             }
           }
-          if (!localMode) {
-            const flags = await entities.FeatureFlag.filter({ key: 'landing_mode' });
-            if (flags && flags[0]) {
-              localMode = flags[0].enabled ? 'launch' : 'default';
-            }
-          }
         } catch (_) {}
 
-        const finalMode = remoteMode || localMode || 'default';
-
-        // Se havia configuração local ainda não sincronizada no Supabase, sincroniza em background
-        if (!remoteMode && localMode && isSupabaseConfigured && supabase) {
-          invokeFunction('setLandingMode', { mode: localMode }).catch(() => {});
-        }
+        const finalMode = remoteMode || localMode || 'launch';
 
         try {
           if (typeof window !== 'undefined') {
@@ -1252,23 +1282,79 @@ export async function invokeFunction(functionName, payload = {}) {
       case 'getMyCompany': {
         const companyId = await resolveCompanyId(payload);
         const company = await Company.get(companyId);
+        const isCanceledCompany = (c) => {
+          if (!c) return false;
+          const st = String(c.status || '').trim().toLowerCase();
+          const sub = String(c.subscription_status || '').trim().toLowerCase();
+          const bill = String(c.billing_status || '').trim().toUpperCase();
+          const metaSub = String(c.business_hours?._billing?.subscription_status || '').trim().toLowerCase();
+          const metaBill = String(c.business_hours?._billing?.billing_status || '').trim().toUpperCase();
+          return (
+            st === 'canceled' ||
+            st === 'cancelled' ||
+            sub === 'canceled' ||
+            sub === 'cancelled' ||
+            bill === 'CANCELED' ||
+            bill === 'CANCELLED' ||
+            metaSub === 'canceled' ||
+            metaBill === 'CANCELED'
+          );
+        };
+
         if (company) {
-          if (company.status === 'blocked' || company.billing_status === 'BLOCKED') {
+          const canceled = isCanceledCompany(company);
+          const compStatus = String(company.status || '').trim().toLowerCase();
+          const isInactive = canceled || compStatus === 'inactive' || company.active === false;
+
+          if (canceled && ((compStatus !== 'inactive' && compStatus !== 'blocked') || company.active !== false)) {
+            const nextStatus = compStatus === 'blocked' ? 'blocked' : 'inactive';
+            if (company.id && company.id !== 'comp_demo_01') {
+              Company.update(company.id, {
+                status: nextStatus,
+                active: false,
+                subscription_status: 'canceled',
+                billing_status: 'CANCELED',
+              }).catch(() => {});
+            }
+            return {
+              data: {
+                company: {
+                  ...company,
+                  status: nextStatus,
+                  active: false,
+                  subscription_status: 'canceled',
+                  billing_status: 'CANCELED',
+                },
+                role: 'owner',
+              },
+            };
+          }
+
+          if (!isInactive && (company.status === 'blocked' || company.billing_status === 'BLOCKED')) {
             Company.update(company.id, { status: 'active', billing_status: 'ACTIVE' }).catch(() => {});
           }
           return {
             data: {
               company: {
                 ...company,
-                status: company.status === 'blocked' ? 'active' : company.status,
-                billing_status: company.billing_status === 'BLOCKED' ? 'ACTIVE' : company.billing_status,
+                status: !isInactive && company.status === 'blocked' ? 'active' : company.status,
+                billing_status: !isInactive && company.billing_status === 'BLOCKED' ? 'ACTIVE' : company.billing_status,
               },
               role: 'owner',
             },
           };
         }
         const companies = await Company.list();
-        const fallbackComp = companies.find((c) => c.status !== 'blocked') || companies[0] || null;
+        const fallbackComp =
+          companies.find(
+            (c) =>
+              c.status !== 'blocked' &&
+              c.status !== 'inactive' &&
+              c.active !== false &&
+              !isCanceledCompany(c)
+          ) ||
+          companies[0] ||
+          null;
         return {
           data: {
             company: fallbackComp,
@@ -1279,9 +1365,40 @@ export async function invokeFunction(functionName, payload = {}) {
 
       case 'getCompany360': {
         const rawCompanyId = payload.company_id;
-        const company = rawCompanyId ? await Company.get(rawCompanyId) : null;
+        let company = rawCompanyId ? await Company.get(rawCompanyId) : null;
         if (!company) {
           return { data: { success: false, error: 'NOT_FOUND' } };
+        }
+
+        const isCanceled360 =
+          ['canceled', 'cancelled'].includes(String(company.status || '').trim().toLowerCase()) ||
+          ['canceled', 'cancelled'].includes(String(company.subscription_status || '').trim().toLowerCase()) ||
+          ['CANCELED', 'CANCELLED'].includes(String(company.billing_status || '').trim().toUpperCase()) ||
+          String(company.business_hours?._billing?.subscription_status || '').trim().toLowerCase() === 'canceled' ||
+          String(company.business_hours?._billing?.billing_status || '').trim().toUpperCase() === 'CANCELED';
+
+        if (isCanceled360) {
+          const nextStatus = String(company.status || '').toLowerCase() === 'blocked' ? 'blocked' : 'inactive';
+          const needsRepair =
+            company.status !== nextStatus ||
+            company.active !== false ||
+            String(company.subscription_status || '').toLowerCase() !== 'canceled' ||
+            String(company.billing_status || '').toUpperCase() !== 'CANCELED';
+          if (needsRepair && company.id && company.id !== 'comp_demo_01') {
+            Company.update(company.id, {
+              status: nextStatus,
+              active: false,
+              subscription_status: 'canceled',
+              billing_status: 'CANCELED',
+            }).catch(() => {});
+          }
+          company = {
+            ...company,
+            status: nextStatus,
+            active: false,
+            subscription_status: 'canceled',
+            billing_status: 'CANCELED',
+          };
         }
 
         // 1. Validação do Identificador Exato (UUID) da Empresa
@@ -1719,7 +1836,55 @@ export async function invokeFunction(functionName, payload = {}) {
           unitsByCompany[cId].push(u);
         }
 
-        const items = allCompanies.slice(start, start + pageSize).map((c) => {
+        const items = allCompanies.slice(start, start + pageSize).map((rawComp) => {
+          let c = rawComp;
+          const subSt = String(c.subscription_status || '').trim().toLowerCase();
+          const billSt = String(c.billing_status || '').trim().toUpperCase();
+          const rawSt = String(c.status || '').trim().toLowerCase();
+          const metaSubSt = String(c.business_hours?._billing?.subscription_status || '').trim().toLowerCase();
+          const metaBillSt = String(c.business_hours?._billing?.billing_status || '').trim().toUpperCase();
+
+          const isCanceled =
+            rawSt === 'canceled' ||
+            rawSt === 'cancelled' ||
+            subSt === 'canceled' ||
+            subSt === 'cancelled' ||
+            billSt === 'CANCELED' ||
+            billSt === 'CANCELLED' ||
+            metaSubSt === 'canceled' ||
+            metaBillSt === 'CANCELED';
+
+          if (isCanceled) {
+            const nextStatus = rawSt === 'blocked' ? 'blocked' : 'inactive';
+            const needsRepair =
+              c.status !== nextStatus ||
+              c.active !== false ||
+              subSt !== 'canceled' ||
+              billSt !== 'CANCELED';
+
+            if (
+              needsRepair &&
+              c.id &&
+              c.id !== 'comp_demo_01' &&
+              c.id !== '36036036-0360-4360-8360-000000000360'
+            ) {
+              Company.update(c.id, {
+                status: nextStatus,
+                active: false,
+                subscription_status: 'canceled',
+                billing_status: 'CANCELED',
+              }).catch(() => {});
+            }
+
+            c = {
+              ...c,
+              status: nextStatus,
+              active: false,
+              subscription_status: 'canceled',
+              billing_status: 'CANCELED',
+            };
+          }
+
           const compUnits = unitsByCompany[c.id] || [];
           const activeUnits = compUnits.filter((u) => u.active !== false);
           // Toda barbearia possui ao menos 1 unidade (Matriz)
@@ -2569,7 +2734,29 @@ export async function invokeFunction(functionName, payload = {}) {
       case 'activateCompany': {
         const companyId = payload.company_id;
         if (companyId) {
-          await Company.update(companyId, { status: 'active', billing_status: 'ACTIVE' });
+          const existing = await Company.get(companyId);
+          const wasCanceled =
+            String(existing?.subscription_status || '').toLowerCase() === 'canceled' ||
+            String(existing?.billing_status || '').toUpperCase() === 'CANCELED';
+          const billingMeta = existing?.business_hours?._billing || {};
+          await Company.update(companyId, {
+            status: 'active',
+            active: true,
+            billing_status: 'ACTIVE',
+            ...(wasCanceled
+              ? {
+                  subscription_status: 'manual_active',
+                  business_hours: {
+                    ...(existing?.business_hours || {}),
+                    _billing: {
+                      ...billingMeta,
+                      subscription_status: 'manual_active',
+                      billing_status: 'ACTIVE',
+                    },
+                  },
+                }
+              : {}),
+          });
         }
         return { data: { success: true } };
       }
@@ -2577,7 +2764,7 @@ export async function invokeFunction(functionName, payload = {}) {
       case 'blockCompany': {
         const companyId = payload.company_id;
         if (companyId) {
-          await Company.update(companyId, { status: 'blocked', billing_status: 'BLOCKED' });
+          await Company.update(companyId, { status: 'blocked', active: false, billing_status: 'BLOCKED' });
         }
         return { data: { success: true } };
       }
@@ -2635,7 +2822,7 @@ export async function invokeFunction(functionName, payload = {}) {
               company_id: companyId,
               subscription_id: existing?.asaas_subscription_id || payload.subscription_id || null,
               email: existing?.owner_email || payload.email || null,
-              immediate: payload.immediate === true,
+              immediate: true,
             }),
           });
           apiResJson = await resp.json().catch(() => null);
@@ -2645,14 +2832,13 @@ export async function invokeFunction(functionName, payload = {}) {
 
         const canceledAtIso = new Date().toISOString();
         const billingMeta = existing?.business_hours?._billing || {};
-        const hasFuturePeriodEnd =
-          existing?.current_period_end && new Date(existing.current_period_end) > new Date();
-        const nextStatus = payload.immediate === true || !hasFuturePeriodEnd ? 'inactive' : 'active';
+        const nextStatus = 'inactive';
 
         const updatePayload = {
           subscription_status: 'canceled',
           billing_status: 'CANCELED',
           status: nextStatus,
+          active: false,
           asaas_subscription_id: null,
           business_hours: {
             ...(existing?.business_hours || {}),
@@ -2708,127 +2894,50 @@ export async function invokeFunction(functionName, payload = {}) {
 
       case 'getMasterMetrics':
       case 'getMasterFinance': {
-        const companies = await Company.list('-created_at', 500);
-        const plans = await Plan.list('sort_order', 100);
+        const [companies, plans] = await Promise.all([
+          Company.list('-created_at', 1000),
+          Plan.list('sort_order', 100),
+        ]);
         const planMap = new Map((plans || []).map((p) => [String(p.id), p]));
 
-        const getCompanyPlanInfo = (c) => {
-          const explicitPrice = Number(c?.plan_price || 0);
-          const matched = c?.plan_id ? planMap.get(String(c.plan_id)) : null;
-          if (matched) {
-            return {
-              name: matched.name || c.plan_name || 'Plano Ativo',
-              price: explicitPrice || Number(matched.price_monthly || matched.price || 49),
-            };
+        let allUnits = [];
+        try {
+          if (isSupabaseConfigured && supabase) {
+            const { data: uData } = await supabase.from('units').select('id, company_id, active, is_default');
+            if (Array.isArray(uData)) allUnits = uData;
           }
-          const key = String(c?.plan_id || c?.plan_name || '').trim().toLowerCase();
-          if (key === 'pro' || key.includes('pro')) return { name: c?.plan_name || 'Plano Pro', price: explicitPrice || 99 };
-          if (key === 'enterprise' || key.includes('enterprise')) return { name: c?.plan_name || 'Enterprise', price: explicitPrice || 199 };
-          return { name: c?.plan_name || 'Plano Starter', price: explicitPrice || 49 };
-        };
-
-        let pagantes = 0;
-        let trialing = 0;
-        let mrr = 0;
-        let mrrTrialing = 0;
-        let mrrPastDue = 0;
-
-        const payingCompanies = [];
-        const trialingCompanies = [];
-        const pastDueCompanies = [];
-        const canceledCompanies = [];
-        const blockedCompanies = [];
-        const activeCompanies = [];
-
-        for (const c of companies) {
-          if (!c) continue;
-          const subStatus = String(c.subscription_status || '').trim().toLowerCase();
-          const billStatus = String(c.billing_status || '').trim().toUpperCase();
-          const rawStatus = String(c.status || '').trim().toLowerCase();
-
-          const hasCardOrSubscription = Boolean(
-            (c.card_last_digits && String(c.card_last_digits).trim() !== '') ||
-              (c.asaas_subscription_id && String(c.asaas_subscription_id).trim() !== '')
-          );
-
-          const hasTrialEnd = Boolean(c.trial_ends_at);
-          const isTrialExpired = hasTrialEnd && new Date(c.trial_ends_at) < new Date();
-          const isTrialActiveDate = hasTrialEnd && new Date(c.trial_ends_at) >= new Date();
-
-          const isBlocked = rawStatus === 'blocked' || billStatus === 'BLOCKED';
-          const isCanceled =
-            rawStatus === 'canceled' ||
-            rawStatus === 'cancelled' ||
-            subStatus === 'canceled' ||
-            subStatus === 'cancelled' ||
-            billStatus === 'CANCELED' ||
-            billStatus === 'CANCELLED';
-
-          // Uma empresa SÓ DEVE somar ao MRR e a "Pagantes Ativas" se:
-          // 1. c.status === 'active'
-          // 2. (subStatus === 'active' || billStatus === 'ACTIVE')
-          // 3. Possuir cartão cadastrado (card_last_digits) OU assinatura Asaas (asaas_subscription_id)
-          const isPaying =
-            !isBlocked &&
-            !isCanceled &&
-            rawStatus === 'active' &&
-            (subStatus === 'active' || billStatus === 'ACTIVE') &&
-            hasCardOrSubscription;
-
-          // Se o trial expirou (trial_ends_at < NOW()) sem cartão/assinatura associada,
-          // ou se estiver explicitamente com status overdue/past_due, classifica como inadimplente
-          const isPastDue =
-            !isBlocked &&
-            !isCanceled &&
-            !isPaying &&
-            (rawStatus === 'overdue' ||
-              rawStatus === 'past_due' ||
-              subStatus === 'past_due' ||
-              subStatus === 'overdue' ||
-              subStatus === 'expired' ||
-              billStatus === 'PAST_DUE' ||
-              billStatus === 'OVERDUE' ||
-              billStatus === 'EXPIRED' ||
-              (isTrialExpired && !hasCardOrSubscription));
-
-          // É Trial se não for pagante, nem inadimplente (trial expirado sem cartão), nem cancelada, nem bloqueada
-          const isTrial =
-            !isPaying &&
-            !isPastDue &&
-            !isBlocked &&
-            !isCanceled &&
-            (subStatus.includes('trial') ||
-              billStatus.includes('TRIAL') ||
-              rawStatus.includes('trial') ||
-              isTrialActiveDate ||
-              !hasCardOrSubscription ||
-              (!subStatus && !billStatus));
-
-          const companyPrice = Number(c.plan_price) || getCompanyPlanInfo(c).price || 49;
-
-          if (isBlocked) {
-            blockedCompanies.push(c);
-          } else if (isCanceled) {
-            canceledCompanies.push(c);
-          } else {
-            activeCompanies.push(c);
+          if (allUnits.length === 0) {
+            allUnits = await Unit.list('-created_at', 2000);
           }
+        } catch (_) {}
 
-          if (isPaying) {
-            pagantes += 1;
-            mrr += companyPrice;
-            payingCompanies.push(c);
-          } else if (isPastDue) {
-            pastDueCompanies.push(c);
-            mrrPastDue += companyPrice;
-          } else if (isTrial) {
-            trialing += 1;
-            mrrTrialing += companyPrice;
-            trialingCompanies.push(c);
-          }
+        const unitsByCompany = {};
+        for (const u of allUnits) {
+          const cId = String(u.company_id || '').trim();
+          if (!cId) continue;
+          if (!unitsByCompany[cId]) unitsByCompany[cId] = [];
+          unitsByCompany[cId].push(u);
         }
 
-        const arr = mrr * 12;
+        const summary = summarizeCompanySubscriptions(companies, { unitsByCompany, planMap });
+        const {
+          pagantes,
+          trialing,
+          mrr,
+          arr,
+          mrrTrialing,
+          mrrPastDue,
+          canceled30d,
+          lostMrr30d,
+          churnBase30d,
+          churnRate30d,
+          payingCompanies,
+          trialingCompanies,
+          pastDueCompanies,
+          canceledCompanies,
+          blockedCompanies,
+          activeCompanies,
+        } = summary;
 
         if (functionName === 'getMasterMetrics') {
           const now = Date.now();
@@ -2892,7 +3001,9 @@ export async function invokeFunction(functionName, payload = {}) {
                   : 100,
               new_companies_30d: new30d,
               new_companies_prev_30d: newPrev30d,
-              canceled_30d: canceledCompanies.length,
+              canceled_30d: canceled30d,
+              churn_rate_30d: churnRate30d,
+              lost_mrr_30d: lostMrr30d,
               active_partners: activePartners,
               pending_partners: pendingPartners,
               total_partners: partnerList.length,
@@ -2903,11 +3014,17 @@ export async function invokeFunction(functionName, payload = {}) {
 
         const byPlan = new Map();
         for (const c of payingCompanies) {
-          const info = getCompanyPlanInfo(c);
-          const cur = byPlan.get(info.name) || { plan_name: info.name, count: 0, price: info.price, mrr: 0 };
+          const pricing = c._resolvedPricing || resolveCompanyMonthlyPricing(c, { unitsByCompany, planMap });
+          const planLabel = pricing.planDisplayName || pricing.planName || 'Starter';
+          const cur = byPlan.get(planLabel) || {
+            plan_name: planLabel,
+            count: 0,
+            price: pricing.totalPrice,
+            mrr: 0,
+          };
           cur.count += 1;
-          cur.mrr += info.price;
-          byPlan.set(info.name, cur);
+          cur.mrr += pricing.totalPrice;
+          byPlan.set(planLabel, cur);
         }
 
         const monthNames = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
@@ -2925,13 +3042,13 @@ export async function invokeFunction(functionName, payload = {}) {
 
         const topCompanies = payingCompanies
           .map((c) => {
-            const info = getCompanyPlanInfo(c);
+            const pricing = c._resolvedPricing || resolveCompanyMonthlyPricing(c, { unitsByCompany, planMap });
             return {
               id: c.id,
               name: c.name || 'Barbearia',
-              plan_name: info.name,
+              plan_name: pricing.planDisplayName || pricing.planName || 'Starter',
               owner_email: c.owner_email || '',
-              mrr: info.price,
+              mrr: pricing.totalPrice,
             };
           })
           .sort((a, b) => b.mrr - a.mrr)
@@ -2951,12 +3068,17 @@ export async function invokeFunction(functionName, payload = {}) {
               arr,
               mrr_trialing: mrrTrialing,
               mrr_past_due: mrrPastDue,
+              paying_companies: pagantes,
+              trial_companies: trialing,
             },
             breakdown: Array.from(byPlan.values()),
             churn: {
-              churn_rate_30d: 0,
-              canceled_30d: canceledCompanies.length,
-              lost_mrr_30d: 0,
+              churn_rate_30d: churnRate30d,
+              churn_rate: churnRate30d,
+              canceled_30d: canceled30d,
+              canceled_total: canceledCompanies.length,
+              lost_mrr_30d: lostMrr30d,
+              churn_base_30d: churnBase30d,
               paying_now: pagantes,
               paying_companies: pagantes,
               pagantes,

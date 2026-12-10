@@ -1,7 +1,7 @@
-// Hero da launch landing — headline + contador de vagas dinâmico + CTAs.
+// Hero da launch landing — headline + oferta de lançamento + CTAs (sem contadores fabricados).
 import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { Rocket, CheckCircle2, Users, Sparkles } from 'lucide-react';
+import { Rocket, CheckCircle2, ShieldCheck } from 'lucide-react';
 import GlowButton from '@/components/landing/GlowButton';
 import SectionBadge from '@/components/landing/SectionBadge';
 
@@ -14,9 +14,7 @@ const HIGHLIGHTS = [
   'Pagamentos integrados',
 ];
 
-export default function LaunchHero({ vagasRestantes, vagasTotais }) {
-  const percent = Math.max(0, Math.min(100, ((vagasTotais - vagasRestantes) / vagasTotais) * 100));
-
+export default function LaunchHero() {
   return (
     <section className="relative pt-36 md:pt-40 pb-20 px-5 md:px-8 overflow-hidden">
       <div className="max-w-6xl mx-auto">
@@ -70,7 +68,7 @@ export default function LaunchHero({ vagasRestantes, vagasTotais }) {
             ))}
           </div>
 
-          <div className="flex flex-col sm:flex-row items-center justify-center gap-3 mb-10">
+          <div className="flex flex-col sm:flex-row items-center justify-center gap-3 mb-8">
             <GlowButton to="/checkout?promo=lancamento" className="w-full sm:w-auto">
               Experimentar 7 dias grátis
             </GlowButton>
@@ -82,38 +80,10 @@ export default function LaunchHero({ vagasRestantes, vagasTotais }) {
             </GlowButton>
           </div>
 
-          {/* Contador de vagas */}
-          <motion.div
-            initial={{ opacity: 0, scale: 0.95 }}
-            animate={{ opacity: 1, scale: 1 }}
-            transition={{ duration: 0.6, delay: 0.3 }}
-            className="relative max-w-md mx-auto rounded-2xl border border-amber-300/90 dark:border-amber-400/40 bg-gradient-to-br from-amber-50 to-orange-50/70 dark:from-amber-500/15 dark:to-amber-500/5 backdrop-blur-md p-4 shadow-xs dark:shadow-none"
-          >
-            <div className="flex items-center justify-between mb-2">
-              <div className="flex items-center gap-2">
-                <span className="relative flex items-center justify-center">
-                  <span className="absolute inset-0 rounded-full bg-amber-400 blur-md opacity-30 dark:opacity-60" />
-                  <Users className="relative w-4 h-4 text-amber-700 dark:text-amber-200" strokeWidth={1.75} />
-                </span>
-                <span className="text-[11px] font-bold uppercase tracking-wider text-amber-950 dark:text-amber-100">
-                  Oferta para os <strong className="tabular-nums">{vagasTotais}</strong> primeiros clientes
-                </span>
-              </div>
-              <span className="text-[11px] font-bold text-amber-800 dark:text-amber-200 flex items-center gap-1">
-                <Sparkles className="w-3 h-3" strokeWidth={1.75} />
-                <span>Restam <strong className="tabular-nums">{vagasRestantes}</strong></span>
-              </span>
-            </div>
-            <div className="relative h-2 rounded-full bg-amber-200/80 dark:bg-white/10 overflow-hidden">
-              <div
-                className="absolute inset-y-0 left-0 bg-gradient-to-r from-amber-500 to-amber-400 rounded-full shadow-[0_0_12px_rgba(251,191,36,0.6)] transition-all duration-700"
-                style={{ width: `${percent}%` }}
-              />
-            </div>
-            <p className="text-[11px] font-semibold text-amber-900 dark:text-amber-100 mt-2 text-left tabular-nums">
-              {vagasTotais - vagasRestantes} de {vagasTotais} vagas preenchidas
-            </p>
-          </motion.div>
+          <div className="inline-flex items-center justify-center gap-2 text-xs text-slate-600 dark:text-white/60">
+            <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-300" strokeWidth={1.75} />
+            <span>Sem fidelidade · Cancele quando quiser direto no painel</span>
+          </div>
         </motion.div>
       </div>
     </section>

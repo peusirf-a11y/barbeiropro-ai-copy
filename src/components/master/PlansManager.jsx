@@ -275,6 +275,18 @@ export default function PlansManager() {
         </button>
       </div>
 
+      <div className="px-4 sm:px-5 py-3 border-b border-border bg-muted/30 text-xs text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-1">
+        <span>
+          <strong className="text-foreground">Equivalências de exibição:</strong>{' '}
+          <span className="font-semibold text-foreground">Pro (legado)</span> equivale em recursos e valor ao{' '}
+          <span className="font-semibold text-foreground">Master (R$ 119/mês)</span>.
+        </span>
+        <span>
+          <span className="font-semibold text-foreground">Cortesia</span> representa isenção manual de cobrança (
+          <code className="text-[11px]">manual_active</code> · <span className="font-semibold text-foreground">R$ 0/mês</span>, fora do MRR).
+        </span>
+      </div>
+
       {/* Mobile: cards. Desktop: tabela. Evita scroll horizontal no celular. */}
       <div className="md:hidden divide-y divide-border">
         {isLoading && (

@@ -6,13 +6,24 @@
 // em functions/closeCashRegister, functions/registerCommission, etc.
 
 // past_due passou a ser tratado como "limitado" (não hard-block) — ver lib/billingMode.js
-export const BLOCKED_SUBSCRIPTION_STATUSES = ['canceled', 'unpaid'];
+export const BLOCKED_SUBSCRIPTION_STATUSES = ['canceled', 'cancelled', 'unpaid'];
+export const BLOCKED_COMPANY_STATUSES = ['blocked', 'inactive', 'canceled', 'cancelled'];
 
 export function isCompanyBlocked(company) {
   if (!company) return false;
-  if (company.status === 'blocked') return true;
+  const compStatus = String(company.status || '').trim().toLowerCase();
+  const subStatus = String(company.subscription_status || '').trim().toLowerCase();
+  const billStatus = String(company.billing_status || '').trim().toUpperCase();
+  const metaSubStatus = String(company.business_hours?._billing?.subscription_status || '').trim().toLowerCase();
+  const metaBillStatus = String(company.business_hours?._billing?.billing_status || '').trim().toUpperCase();
+
+  if (BLOCKED_COMPANY_STATUSES.includes(compStatus)) return true;
+  if (company.active === false) return true;
   if (company.is_blocked_by_billing === true) return true;
-  if (BLOCKED_SUBSCRIPTION_STATUSES.includes(company.subscription_status)) return true;
+  if (BLOCKED_SUBSCRIPTION_STATUSES.includes(subStatus)) return true;
+  if (BLOCKED_SUBSCRIPTION_STATUSES.includes(metaSubStatus)) return true;
+  if (billStatus === 'CANCELED' || billStatus === 'CANCELLED' || billStatus === 'BLOCKED') return true;
+  if (metaBillStatus === 'CANCELED' || metaBillStatus === 'CANCELLED' || metaBillStatus === 'BLOCKED') return true;
   return false;
 }
 
@@ -34,14 +45,9 @@ export function assertCompanyAccess(company, caller) {
   }
   if (caller?.is_super_admin) return;
 
-  if (company.status === 'blocked') {
-    const err = new Error('COMPANY_BLOCKED');
-    err.code = 'COMPANY_BLOCKED';
-    throw err;
-  }
-  if (company.is_blocked_by_billing === true) {
-    const err = new Error('COMPANY_BILLING_BLOCKED');
-    err.code = 'COMPANY_BILLING_BLOCKED';
+  if (isCompanyBlocked(company)) {
+    const err = new Error(company.is_blocked_by_billing === true ? 'COMPANY_BILLING_BLOCKED' : 'COMPANY_BLOCKED');
+    err.code = company.is_blocked_by_billing === true ? 'COMPANY_BILLING_BLOCKED' : 'COMPANY_BLOCKED';
     throw err;
   }
   if (caller?.company_id && company.id && caller.company_id !== company.id) {

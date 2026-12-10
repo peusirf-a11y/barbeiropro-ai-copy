@@ -160,10 +160,21 @@ export default function Company360ActionBar({ company, onPlanChanged }) {
     onError: (e) => toast({ title: 'Erro ao excluir', description: e.message, variant: 'destructive' }),
   });
 
-  const isActive = company.status === 'active';
   const isAlreadyCanceled =
+    String(company.status || '').toLowerCase() === 'canceled' ||
+    String(company.status || '').toLowerCase() === 'cancelled' ||
     String(company.subscription_status || '').toLowerCase() === 'canceled' ||
-    String(company.billing_status || '').toUpperCase() === 'CANCELED';
+    String(company.subscription_status || '').toLowerCase() === 'cancelled' ||
+    String(company.billing_status || '').toUpperCase() === 'CANCELED' ||
+    String(company.billing_status || '').toUpperCase() === 'CANCELLED' ||
+    String(company.business_hours?._billing?.subscription_status || '').toLowerCase() === 'canceled' ||
+    String(company.business_hours?._billing?.billing_status || '').toUpperCase() === 'CANCELED';
+
+  const isActive =
+    !isAlreadyCanceled &&
+    company.active !== false &&
+    company.status !== 'inactive' &&
+    company.status !== 'blocked';
 
   const currentTrialEnd = company.trial_ends_at ? new Date(company.trial_ends_at) : null;
   const baseDate = currentTrialEnd && currentTrialEnd.getTime() > Date.now() ? currentTrialEnd : new Date();

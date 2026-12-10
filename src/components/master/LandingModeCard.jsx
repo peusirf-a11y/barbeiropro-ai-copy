@@ -14,7 +14,7 @@ export default function LandingModeCard() {
   const { toast } = useToast();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [mode, setMode] = useState('default'); // 'default' | 'launch'
+  const [mode, setMode] = useState('launch'); // 'default' | 'launch'
   const [flagId, setFlagId] = useState(null);
 
   useEffect(() => {
@@ -25,15 +25,16 @@ export default function LandingModeCard() {
           base44.functions.invoke('getLandingMode', {}).catch(() => ({ data: null })),
         ]);
         const flag = flags?.[0];
-        if (flag) {
+        if (flag?.id) {
           setFlagId(flag.id);
-          const resolved = flag.enabled ? 'launch' : 'default';
-          setMode(resolved);
-          // Garante sincronização imediata com o Supabase caso estivesse salvo apenas localmente
-          base44.functions.invoke('setLandingMode', { mode: resolved }).catch(() => {});
-        } else if (modeRes?.data?.mode) {
-          setMode(modeRes.data.mode === 'launch' ? 'launch' : 'default');
         }
+        const resolved =
+          modeRes?.data?.mode === 'default' || modeRes?.data?.mode === 'launch'
+            ? modeRes.data.mode
+            : flag
+            ? (flag.enabled ? 'launch' : 'default')
+            : 'launch';
+        setMode(resolved);
       } catch (e) {
         console.error('[LandingModeCard] load failed', e);
       } finally {
@@ -45,19 +46,6 @@ export default function LandingModeCard() {
   const setLandingMode = async (next) => {
     setSaving(true);
     try {
-      const enabled = next === 'launch';
-      if (flagId) {
-        await base44.entities.FeatureFlag.update(flagId, { enabled });
-      } else {
-        const created = await base44.entities.FeatureFlag.create({
-          key: FLAG_KEY,
-          enabled,
-          scope: 'global',
-          description: 'Quando ativada, /landing exibe a landing de lançamento (Plano Master R$ 79,00/mês).',
-        });
-        if (created?.id) setFlagId(created.id);
-      }
-
       const res = await base44.functions.invoke('setLandingMode', { mode: next });
       if (res?.data?.flag_id && !flagId) {
         setFlagId(res.data.flag_id);
@@ -69,7 +57,7 @@ export default function LandingModeCard() {
         title: next === 'launch' ? 'Landing de lançamento ativada!' : 'Landing principal ativada!',
         description:
           next === 'launch'
-            ? 'A rota /landing e a raiz pública agora exibem a página de oferta de lançamento.'
+            ? 'A rota /landing e a raiz pública agora exibem a página de oferta de lançamento (Master R$ 79,00/mês).'
             : 'A rota /landing e a raiz pública agora exibem a landing principal oficial.',
       });
     } catch (e) {
@@ -97,7 +85,7 @@ export default function LandingModeCard() {
       id: 'default',
       icon: Globe,
       title: 'Landing principal',
-      desc: 'A landing premium oficial com IA, recorrência e prova social completa.',
+      desc: 'A landing institucional oficial com recursos, IA, recorrência e planos padrão.',
     },
     {
       id: 'launch',

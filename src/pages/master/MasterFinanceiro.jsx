@@ -51,7 +51,7 @@ export default function MasterFinanceiro() {
         [escape('ARR (Receita Recorrente Anual)'), Number(rev.arr || 0).toFixed(2).replace('.', ',')].join(sep),
         [escape('Empresas Pagantes'), Number(rev.paying_companies || 0)].join(sep),
         [escape('Empresas em Trial'), Number(rev.trial_companies || 0)].join(sep),
-        [escape('Taxa de Churn (%)'), Number(ch.churn_rate || 0).toFixed(2).replace('.', ',')].join(sep),
+        [escape('Taxa de Churn (%)'), Number(ch.churn_rate_30d ?? ch.churn_rate ?? 0).toFixed(2).replace('.', ',')].join(sep),
         '',
         'RECEITA POR PLANO',
         ['Plano', 'Empresas', 'MRR (R$)'].join(sep),

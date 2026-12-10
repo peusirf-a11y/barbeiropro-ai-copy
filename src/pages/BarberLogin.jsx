@@ -175,10 +175,20 @@ export default function BarberLogin() {
           } catch (_) {}
 
           const compStatus = String(associatedCompany?.status || '').trim().toLowerCase();
+          const compSubStatus = String(associatedCompany?.subscription_status || '').trim().toLowerCase();
           const compBillStatus = String(associatedCompany?.billing_status || '').trim().toUpperCase();
+          const isCanceledOrInactive =
+            associatedCompany?.active === false ||
+            compStatus === 'inactive' ||
+            compStatus === 'canceled' ||
+            compStatus === 'cancelled' ||
+            compSubStatus === 'canceled' ||
+            compSubStatus === 'cancelled' ||
+            compBillStatus === 'CANCELED' ||
+            compBillStatus === 'CANCELLED';
 
-          // Se a empresa de QA ficou com status 'blocked' de um teste anterior, reativa automaticamente
-          if (associatedCompany?.id && (compStatus === 'blocked' || compBillStatus === 'BLOCKED')) {
+          // Se a empresa de QA ficou com status 'blocked' de um teste anterior (e não foi cancelada), reativa automaticamente
+          if (associatedCompany?.id && !isCanceledOrInactive && (compStatus === 'blocked' || compBillStatus === 'BLOCKED')) {
             try {
               await base44.entities.Company.update(associatedCompany.id, {
                 status: 'active',
