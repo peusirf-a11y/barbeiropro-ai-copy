@@ -495,7 +495,7 @@ function asaasApiDevPlugin() {
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   Object.assign(process.env, env);
-  const targetUrl = (env.VITE_SUPABASE_URL || 'https://ijitvgzcbvguacsveccy.supabase.co').trim();
+  const configuredSupabaseUrl = (env.VITE_SUPABASE_URL || env.SUPABASE_URL || '').trim();
 
   return {
     appType: 'spa',
@@ -510,15 +510,19 @@ export default defineConfig(({ mode }) => {
       port: 3000,
       host: true,
       historyApiFallback: true,
-      proxy: {
-        '/supabase-proxy': {
-          target: targetUrl,
-          changeOrigin: true,
-          rewrite: (p) => p.replace(/^\/supabase-proxy/, ''),
-          secure: true,
-          ws: true,
-        },
-      },
+      ...(configuredSupabaseUrl
+        ? {
+            proxy: {
+              '/supabase-proxy': {
+                target: configuredSupabaseUrl,
+                changeOrigin: true,
+                rewrite: (p) => p.replace(/^\/supabase-proxy/, ''),
+                secure: true,
+                ws: true,
+              },
+            },
+          }
+        : {}),
     },
     preview: {
       port: 3000,

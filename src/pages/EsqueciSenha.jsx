@@ -76,12 +76,20 @@ export default function EsqueciSenha() {
     setSubmitting(true);
     try {
       if (isSupabaseConfigured && supabase) {
-        console.log('[EsqueciSenha] Solicitando código OTP para:', cleanEmail);
-        const { error: resetError } = await supabase.auth.resetPasswordForEmail(cleanEmail);
+        const redirectTo = typeof window !== 'undefined' ? `${window.location.origin}/resetar-senha` : undefined;
+        const { error: resetError } = await supabase.auth.resetPasswordForEmail(
+          cleanEmail,
+          redirectTo ? { redirectTo } : undefined
+        );
 
         if (resetError) {
+          const rawMsg = String(resetError.message || '').toLowerCase();
           console.warn('[EsqueciSenha] Erro retornado pelo Supabase:', resetError.message);
-          setError(resetError.message || 'Erro ao enviar código de recuperação.');
+          if (resetError?.name === 'AuthRetryableFetchError' || rawMsg.includes('fetch') || resetError.status === 0) {
+            setError('Não foi possível conectar ao servidor de autenticação (Supabase). Verifique sua conexão ou se o projeto Supabase configurado está ativo.');
+          } else {
+            setError(resetError.message || 'Erro ao enviar código de recuperação.');
+          }
           setSubmitting(false);
           return;
         }
@@ -94,8 +102,13 @@ export default function EsqueciSenha() {
         description: `Verifique o código ou link de recuperação enviado para ${cleanEmail}.`,
       });
     } catch (err) {
+      const rawMsg = String(err?.message || '').toLowerCase();
       console.warn('[EsqueciSenha] Exceção ao solicitar código:', err);
-      setError(err?.message || 'Falha ao solicitar código de recuperação.');
+      if (err?.name === 'AuthRetryableFetchError' || rawMsg.includes('fetch') || err?.status === 0) {
+        setError('Não foi possível conectar ao servidor de autenticação (Supabase). Verifique sua conexão ou se o projeto Supabase configurado está ativo.');
+      } else {
+        setError(err?.message || 'Falha ao solicitar código de recuperação.');
+      }
     } finally {
       setSubmitting(false);
     }
@@ -110,8 +123,11 @@ export default function EsqueciSenha() {
     const cleanEmail = email.trim().toLowerCase();
     try {
       if (isSupabaseConfigured && supabase) {
-        console.log('[EsqueciSenha] Reenviando código OTP para:', cleanEmail);
-        const { error: resendError } = await supabase.auth.resetPasswordForEmail(cleanEmail);
+        const redirectTo = typeof window !== 'undefined' ? `${window.location.origin}/resetar-senha` : undefined;
+        const { error: resendError } = await supabase.auth.resetPasswordForEmail(
+          cleanEmail,
+          redirectTo ? { redirectTo } : undefined
+        );
         if (resendError) {
           throw resendError;
         }
@@ -122,8 +138,13 @@ export default function EsqueciSenha() {
         description: `Um novo código/link foi enviado para ${cleanEmail}.`,
       });
     } catch (err) {
+      const rawMsg = String(err?.message || '').toLowerCase();
       console.warn('[EsqueciSenha] Erro ao reenviar:', err);
-      setError(err?.message || 'Erro ao reenviar código. Aguarde alguns instantes.');
+      if (err?.name === 'AuthRetryableFetchError' || rawMsg.includes('fetch') || err?.status === 0) {
+        setError('Não foi possível conectar ao servidor de autenticação (Supabase). Verifique sua conexão ou se o projeto Supabase configurado está ativo.');
+      } else {
+        setError(err?.message || 'Erro ao reenviar código. Aguarde alguns instantes.');
+      }
     } finally {
       setResending(false);
     }

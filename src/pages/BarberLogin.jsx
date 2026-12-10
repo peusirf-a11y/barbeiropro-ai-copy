@@ -54,11 +54,36 @@ export default function BarberLogin() {
     try {
       const { data, error: authError } = await supabase.auth.signInWithPassword({
         email: cleanEmail,
-        password: password.trim(),
+        password,
       });
 
       if (authError) {
-        console.warn('[Login] Credenciais inválidas:', authError.message);
+        const rawAuthMsg = String(authError.message || '').toLowerCase();
+        console.warn('[Login] Falha na autenticação:', authError.message);
+
+        if (rawAuthMsg.includes('email not confirmed') || rawAuthMsg.includes('not confirmed')) {
+          setError('Seu e-mail ainda não foi confirmado. Verifique sua caixa de entrada ou confirme o usuário no painel de autenticação.');
+          setSubmitting(false);
+          return;
+        }
+
+        if (rawAuthMsg.includes('too many requests') || rawAuthMsg.includes('rate limit') || authError.status === 429) {
+          setError('Muitas tentativas de login em sequência. Aguarde alguns instantes e tente novamente.');
+          setSubmitting(false);
+          return;
+        }
+
+        if (
+          authError?.name === 'AuthRetryableFetchError' ||
+          rawAuthMsg.includes('failed to fetch') ||
+          rawAuthMsg.includes('network') ||
+          rawAuthMsg.includes('fetch') ||
+          authError.status === 0
+        ) {
+          setError('Não foi possível conectar ao servidor de autenticação (Supabase). Verifique sua conexão ou se o projeto Supabase está ativo e acessível.');
+          setSubmitting(false);
+          return;
+        }
 
         // Diagnóstico: verifica se o e-mail consta na tabela team_members
         let pendingMember = null;
@@ -66,7 +91,7 @@ export default function BarberLogin() {
           const { data: tmData } = await supabase
             .from('team_members')
             .select('*')
-            .eq('email', cleanEmail)
+            .ilike('email', cleanEmail)
             .maybeSingle();
 
           if (tmData) pendingMember = tmData;
