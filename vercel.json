@@ -1,6 +1,14 @@
 {
   "rewrites": [
     {
+      "source": "/api/appointments/create-card",
+      "destination": "/api/appointments/create?action=create-card"
+    },
+    {
+      "source": "/api/appointments/create-pix",
+      "destination": "/api/appointments/create?action=create-pix"
+    },
+    {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
     }
