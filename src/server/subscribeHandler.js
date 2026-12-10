@@ -36,6 +36,11 @@ const FALLBACK_SUPABASE_URL = 'https://ijitvgzcbvguacsveccy.supabase.co';
 const FALLBACK_SUPABASE_ANON_KEY =
   'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImlqaXR2Z3pjYnZndWFjc3ZlY2N5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTE5MjEwODcsImV4cCI6MjEwNzQ5NzA4N30.9WYMFFf6oG2KIl4TpcHDAicV6w9BocIUN6gbSlq6Q_g';
 
+const MASTER_LAUNCH_PROMO_CODE = 'lancamento';
+const MASTER_LAUNCH_PROMO_PRICE = 79.00;
+const MASTER_REGULAR_PRICE = 119.00;
+const MASTER_LAUNCH_PROMO_MONTHS = 3;
+
 function addOneMonthIso(dateStr) {
   const d = new Date(`${String(dateStr).slice(0, 10)}T12:00:00.000Z`);
   if (Number.isNaN(d.getTime())) {
@@ -43,6 +48,24 @@ function addOneMonthIso(dateStr) {
   }
   d.setUTCMonth(d.getUTCMonth() + 1);
   return d.toISOString();
+}
+
+function addMonthsIso(baseDate, months = MASTER_LAUNCH_PROMO_MONTHS) {
+  const d = baseDate ? new Date(baseDate) : new Date();
+  if (Number.isNaN(d.getTime())) {
+    return new Date(Date.now() + months * 30 * 24 * 60 * 60 * 1000).toISOString();
+  }
+  d.setUTCMonth(d.getUTCMonth() + months);
+  return d.toISOString();
+}
+
+function isMasterPlanIdentifier(value = '') {
+  const norm = String(value || '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  return norm === 'master' || norm === 'pro' || norm.includes('master');
 }
 
 export async function handleSyncAsaasSubscription(payload = {}) {
@@ -130,6 +153,8 @@ export async function handleSyncAsaasSubscription(payload = {}) {
 
     let subData = null;
     let payData = null;
+    let activeBaseUrl = null;
+    let activeHeaders = null;
 
     for (const keyCandidate of candidateKeys) {
       const isHmlg = keyCandidate.startsWith('$aact_hmlg_') || keyCandidate.includes('sandbox');
@@ -152,6 +177,8 @@ export async function handleSyncAsaasSubscription(payload = {}) {
       if (subRes.ok || payRes.ok) {
         subData = subRes.ok ? await subRes.json().catch(() => null) : null;
         payData = payRes.ok ? await payRes.json().catch(() => null) : null;
+        activeBaseUrl = baseUrl;
+        activeHeaders = headers;
         break;
       }
     }
@@ -203,6 +230,88 @@ export async function handleSyncAsaasSubscription(payload = {}) {
       String(subData?.status || '').toUpperCase() === 'INACTIVE' ||
       subData?.deleted === true;
 
+    // Verificação idempotente de expiração da promoção de lançamento (R$ 79 -> R$ 119 após 3 meses)
+    let promoUpgradedNow = false;
+    let promoUpgradedAtIso = billingMeta.promo_upgraded_at || null;
+    const asaasCurrentValue =
+      subData?.value !== undefined && subData?.value !== null ? Number(subData.value) : null;
+    const isAtPromoPrice =
+      asaasCurrentValue !== null &&
+      Number.isFinite(asaasCurrentValue) &&
+      Math.abs(asaasCurrentValue - MASTER_LAUNCH_PROMO_PRICE) < 0.01;
+    const storedPromoCode = String(compRow?.promo_code || billingMeta.promo_code || '')
+      .trim()
+      .toLowerCase();
+    const isMasterSub =
+      isMasterPlanIdentifier(compRow?.plan_name || '') ||
+      isMasterPlanIdentifier(compRow?.plan_id || '') ||
+      isMasterPlanIdentifier(billingMeta.plan_name || '') ||
+      isMasterPlanIdentifier(subData?.description || '');
+    const isPromoCandidate =
+      !alreadyCanceled &&
+      !promoUpgradedAtIso &&
+      isAtPromoPrice &&
+      (storedPromoCode === MASTER_LAUNCH_PROMO_CODE || isMasterSub);
+
+    const promoMonthsForSync =
+      Number(billingMeta.promo_months) > 0
+        ? Math.round(Number(billingMeta.promo_months))
+        : MASTER_LAUNCH_PROMO_MONTHS;
+    const derivedPromoEndsAtIso =
+      compRow?.promo_ends_at ||
+      billingMeta.promo_ends_at ||
+      (subData?.dateCreated
+        ? addMonthsIso(`${String(subData.dateCreated).slice(0, 10)}T12:00:00.000Z`, promoMonthsForSync)
+        : billingMeta.subscription_created_at
+        ? addMonthsIso(billingMeta.subscription_created_at, promoMonthsForSync)
+        : compRow?.created_at
+        ? addMonthsIso(compRow.created_at, promoMonthsForSync)
+        : null);
+
+    const targetRegularValue =
+      Number(compRow?.regular_value || billingMeta.regular_value || MASTER_REGULAR_PRICE) ||
+      MASTER_REGULAR_PRICE;
+
+    if (isPromoCandidate && derivedPromoEndsAtIso && activeBaseUrl && activeHeaders) {
+      const promoEndsMs = new Date(derivedPromoEndsAtIso).getTime();
+      if (!Number.isNaN(promoEndsMs) && Date.now() >= promoEndsMs) {
+        try {
+          const putRes = await fetch(
+            `${activeBaseUrl}/subscriptions/${encodeURIComponent(subId)}`,
+            {
+              method: 'PUT',
+              headers: activeHeaders,
+              body: JSON.stringify({
+                value: targetRegularValue,
+              }),
+            }
+          );
+          if (putRes.ok) {
+            const putData = await putRes.json().catch(() => null);
+            promoUpgradedNow = true;
+            promoUpgradedAtIso = new Date().toISOString();
+            if (subData) {
+              subData.value = Number(putData?.value || targetRegularValue);
+            }
+            console.info(
+              `[handleSyncAsaasSubscription] Promoção '${MASTER_LAUNCH_PROMO_CODE}' expirada para assinatura ${subId}. Valor atualizado no Asaas para R$ ${targetRegularValue.toFixed(2)}.`
+            );
+          } else {
+            const putErr = await putRes.json().catch(() => ({}));
+            console.warn(
+              `[handleSyncAsaasSubscription] Falha ao atualizar assinatura ${subId} para R$ ${targetRegularValue.toFixed(2)}:`,
+              extractAsaasError(putErr)
+            );
+          }
+        } catch (putException) {
+          console.warn(
+            `[handleSyncAsaasSubscription] Erro de rede ao atualizar valor da assinatura ${subId}:`,
+            putException?.message
+          );
+        }
+      }
+    }
+
     let subscriptionStatus = compRow?.subscription_status || 'trialing';
     let billingStatus = compRow?.billing_status || 'ACTIVE';
     let currentPeriodEnd = compRow?.current_period_end || null;
@@ -252,6 +361,12 @@ export async function handleSyncAsaasSubscription(payload = {}) {
       ...(cardBrand ? { card_brand: cardBrand } : {}),
       ...(currentPeriodEnd ? { current_period_end: currentPeriodEnd } : {}),
       ...(paymentLinkUrl ? { asaas_payment_link_url: paymentLinkUrl } : {}),
+      ...(promoUpgradedNow
+        ? {
+            regular_value: targetRegularValue,
+            plan_price: targetRegularValue,
+          }
+        : {}),
       business_hours: {
         ...(compRow?.business_hours || {}),
         _billing: {
@@ -260,6 +375,21 @@ export async function handleSyncAsaasSubscription(payload = {}) {
           asaas_customer_id: subData?.customer || compRow?.asaas_customer_id || billingMeta.asaas_customer_id || null,
           subscription_status: subscriptionStatus,
           billing_status: billingStatus,
+          ...(derivedPromoEndsAtIso && !billingMeta.promo_ends_at
+            ? { promo_ends_at: derivedPromoEndsAtIso }
+            : {}),
+          ...(subData?.value !== undefined && subData?.value !== null
+            ? { current_subscription_value: Number(subData.value) }
+            : {}),
+          ...(promoUpgradedNow
+            ? {
+                promo_upgraded_at: promoUpgradedAtIso,
+                promo_upgraded_from: MASTER_LAUNCH_PROMO_PRICE,
+                promo_upgraded_to: targetRegularValue,
+                current_subscription_value: targetRegularValue,
+                regular_value: targetRegularValue,
+              }
+            : {}),
           ...(cardLastDigits ? { card_last_digits: cardLastDigits } : {}),
           ...(cardBrand ? { card_brand: cardBrand } : {}),
           ...(currentPeriodEnd ? { current_period_end: currentPeriodEnd } : {}),
@@ -282,12 +412,13 @@ export async function handleSyncAsaasSubscription(payload = {}) {
 
     if (compRow?.id) {
       const payloadCopy = { ...updatedFields };
-      for (let attempt = 0; attempt < 10; attempt++) {
+      for (let attempt = 0; attempt < 12; attempt++) {
         const res = await sb.from('companies').update(payloadCopy).eq('id', compRow.id);
         if (!res.error) break;
         const matchCol =
-          res.error.message?.match(/Could not find the '([^']+)' column/) ||
-          res.error.message?.match(/column "([^"]+)" of relation/);
+          res.error.message?.match(/Could not find the '([^']+)' column/i) ||
+          res.error.message?.match(/column "([^"]+)" of relation "[^"]+" does not exist/i) ||
+          res.error.message?.match(/column "([^"]+)" does not exist/i);
         if (matchCol && matchCol[1] && matchCol[1] in payloadCopy) {
           delete payloadCopy[matchCol[1]];
           continue;
@@ -307,6 +438,8 @@ export async function handleSyncAsaasSubscription(payload = {}) {
       body: {
         success: true,
         synced: true,
+        promo_upgraded: promoUpgradedNow,
+        subscription_value: subData?.value !== undefined && subData?.value !== null ? Number(subData.value) : null,
         company: mergedCompany,
         latest_payment: latestConfirmed
           ? {
@@ -994,12 +1127,43 @@ export async function handleAsaasSubscription(payload = {}) {
       phone: payload.phone,
     };
 
-    const isLaunchPromo = Boolean(payload.promo);
-    const plan = payload.plan || {
-      id: payload.plan_id || 'master',
-      slug: payload.plan_slug || 'master',
-      name: isLaunchPromo ? 'Master' : (payload.plan_name || payload.plan || 'Master'),
-      value: payload.value || payload.price || (isLaunchPromo ? 79.00 : 119.00),
+    const rawPlanObj = payload.plan && typeof payload.plan === 'object' ? payload.plan : null;
+    const rawPlanStr = typeof payload.plan === 'string' ? payload.plan : '';
+    const rawPlanNameCandidate = rawPlanObj?.name || payload.plan_name || rawPlanStr || 'Master';
+    const rawPlanSlugCandidate = String(
+      rawPlanObj?.slug || rawPlanObj?.id || payload.plan_slug || payload.plan_id || rawPlanNameCandidate
+    )
+      .trim()
+      .toLowerCase();
+
+    const isMasterPlan =
+      isMasterPlanIdentifier(rawPlanSlugCandidate) ||
+      isMasterPlanIdentifier(rawPlanNameCandidate) ||
+      isMasterPlanIdentifier(payload.plan_id) ||
+      isMasterPlanIdentifier(payload.plan_slug);
+
+    const promoCodeRaw = String(payload.promo || '').trim().toLowerCase();
+    const isPromoDisabled = promoCodeRaw === 'none' || promoCodeRaw === 'off';
+    const isLaunchPromo =
+      !isPromoDisabled &&
+      isMasterPlan &&
+      (promoCodeRaw === MASTER_LAUNCH_PROMO_CODE || Boolean(promoCodeRaw));
+
+    const promoMonthsRaw = Number(
+      payload.promo_months ?? payload.duration ?? rawPlanObj?.promo_months ?? rawPlanObj?.duration
+    );
+    const promoMonths =
+      Number.isFinite(promoMonthsRaw) && promoMonthsRaw > 0
+        ? Math.round(promoMonthsRaw)
+        : MASTER_LAUNCH_PROMO_MONTHS;
+
+    const plan = rawPlanObj || {
+      id: payload.plan_id || (isMasterPlan ? 'master' : rawPlanSlugCandidate || 'master'),
+      slug: payload.plan_slug || (isMasterPlan ? 'master' : rawPlanSlugCandidate || 'master'),
+      name: isMasterPlan ? 'Master' : rawPlanNameCandidate,
+      value: isLaunchPromo
+        ? MASTER_LAUNCH_PROMO_PRICE
+        : (payload.value || payload.price || MASTER_REGULAR_PRICE),
     };
 
     const creditCard = payload.creditCard || payload.card || {};
@@ -1146,7 +1310,7 @@ export async function handleAsaasSubscription(payload = {}) {
     const trialDate = new Date(Date.now() + trialDays * 24 * 60 * 60 * 1000);
     const nextDueDate = trialDate.toISOString().split('T')[0];
 
-    const planName = isLaunchPromo ? 'Master' : (typeof plan === 'string' ? plan : (plan.name || 'Master'));
+    const planName = isLaunchPromo ? 'Master' : (rawPlanStr ? rawPlanStr : (plan.name || 'Master'));
     const planSlug = isLaunchPromo ? 'master' : String(plan.slug || payload.plan_slug || planName).toLowerCase();
     const expYear = String(creditCard.expiryYear).length === 2 ? `20${creditCard.expiryYear}` : String(creditCard.expiryYear);
     const billingCycle = String(payload.cycle || 'MONTHLY').toUpperCase() === 'YEARLY' ? 'YEARLY' : 'MONTHLY';
@@ -1172,9 +1336,12 @@ export async function handleAsaasSubscription(payload = {}) {
       } catch (_) {}
     }
 
-    let planValue = Number(plan.value || (isLaunchPromo ? 79.00 : 119.00));
-    if (isExclusivoPlan) {
-      const baseMatrizPrice = Number(plan.value) > 0 ? Number(plan.value) : 249.00;
+    // Nunca lê regular_value como preço a cobrar; promoção de lançamento Master é autoritativa no servidor (R$ 79,00)
+    let planValue = Number(plan.value || payload.value || payload.price || MASTER_REGULAR_PRICE);
+    if (isLaunchPromo) {
+      planValue = MASTER_LAUNCH_PROMO_PRICE;
+    } else if (isExclusivoPlan) {
+      const baseMatrizPrice = Number(plan.value || payload.value) > 0 ? Number(plan.value || payload.value) : 249.00;
       planValue = baseMatrizPrice + (extraBranches * 90.00);
     }
 
@@ -1257,6 +1424,10 @@ export async function handleAsaasSubscription(payload = {}) {
     const rawReferredBy = String(payload.referred_by || payload.ref || '').trim().toUpperCase();
     const generatedReferralCode = String(payload.referral_code || '').trim().toUpperCase() || generateReferralCode(8);
 
+    const createdAtNow = new Date();
+    const createdAtIso = createdAtNow.toISOString();
+    const promoEndsAtIso = isLaunchPromo ? addMonthsIso(createdAtNow, promoMonths) : null;
+
     const companyData = {
       name: businessName,
       owner_name: customer.name,
@@ -1275,10 +1446,17 @@ export async function handleAsaasSubscription(payload = {}) {
       card_brand: cardBrand,
       trial_ends_at: trialDate.toISOString(),
       current_period_end: trialDate.toISOString(),
+      ...(isLaunchPromo
+        ? {
+            promo_code: MASTER_LAUNCH_PROMO_CODE,
+            promo_ends_at: promoEndsAtIso,
+            regular_value: MASTER_REGULAR_PRICE,
+          }
+        : {}),
       slug: slugStr || `barbearia-${Date.now().toString().slice(-4)}`,
       referral_code: generatedReferralCode,
       ...(rawReferredBy ? { referred_by: rawReferredBy } : {}),
-      updated_at: new Date().toISOString(),
+      updated_at: createdAtIso,
     };
 
     let savedCompanyId = payload.company_id || null;
@@ -1322,6 +1500,18 @@ export async function handleAsaasSubscription(payload = {}) {
               plan_name: planName,
               asaas_customer_id: customerId,
               asaas_subscription_id: subscriptionId,
+              ...(isLaunchPromo
+                ? {
+                    promo_code: MASTER_LAUNCH_PROMO_CODE,
+                    promo_months: promoMonths,
+                    promo_ends_at: promoEndsAtIso,
+                    promo_price: MASTER_LAUNCH_PROMO_PRICE,
+                    regular_value: MASTER_REGULAR_PRICE,
+                    subscription_created_at: subData?.dateCreated || createdAtIso,
+                    current_subscription_value: MASTER_LAUNCH_PROMO_PRICE,
+                    promo_upgraded_at: null,
+                  }
+                : {}),
             },
           },
         };

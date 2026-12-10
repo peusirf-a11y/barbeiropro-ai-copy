@@ -25,6 +25,13 @@ function formatCurrencyBRL(val) {
   });
 }
 
+function isPromoDisabledInUrl() {
+  if (typeof window === 'undefined') return false;
+  const params = new URLSearchParams(window.location.search);
+  const promoParam = (params.get('promo') || '').toLowerCase();
+  return promoParam === 'none' || promoParam === 'off';
+}
+
 function getPromoFromUrl() {
   if (typeof window === 'undefined') return LAUNCH_PROMO;
   const params = new URLSearchParams(window.location.search);
@@ -150,7 +157,8 @@ function maskCpfCnpj(value) {
 
 export default function Checkout() {
   const [selectedPlan, setSelectedPlan] = useState(getInitialPlan());
-  const [promo] = useState(getPromoFromUrl());
+  const [startedWithLaunch] = useState(() => Boolean(getPromoFromUrl()));
+  const [promoDisabled] = useState(() => isPromoDisabledInUrl());
   const [referredBy] = useState(getReferralFromUrlOrStorage());
   const { plans: dbPlans, isLoading: loadingPlans } = usePublicPlans();
   const PLANS = mapDbPlansToUi(dbPlans);
@@ -164,7 +172,9 @@ export default function Checkout() {
   const [error, setError] = useState('');
   const [stage, setStage] = useState('form'); // 'form' = dados cadastrais | 'method' = cartão de crédito
 
-  const isLaunch = Boolean(promo) && (selectedPlan === 'master' || selectedPlan === 'pro');
+  const isMasterSelected = selectedPlan === 'master' || selectedPlan === 'pro';
+  const promo = !promoDisabled && isMasterSelected ? LAUNCH_PROMO : null;
+  const isLaunch = Boolean(promo) && isMasterSelected;
   const masterPlan = PLANS.find(p => p.key === 'master') || PLANS_FALLBACK[1];
   const plan = isLaunch
     ? {
@@ -242,6 +252,12 @@ export default function Checkout() {
         name: targetPlanName,
         value: effectivePrice,
         regular_value: regularMasterPrice,
+        ...(isLaunch
+          ? {
+              promo_months: LAUNCH_PROMO.durationMonths,
+              duration: LAUNCH_PROMO.durationMonths,
+            }
+          : {}),
       },
       creditCard: {
         holderName: card.holderName,
@@ -268,7 +284,10 @@ export default function Checkout() {
       plan_slug: targetPlanSlug,
       plan_name: targetPlanName,
       value: effectivePrice,
+      regular_value: regularMasterPrice,
       promo: isLaunch ? LAUNCH_PROMO.code : undefined,
+      promo_months: isLaunch ? LAUNCH_PROMO.durationMonths : undefined,
+      duration: isLaunch ? LAUNCH_PROMO.durationMonths : undefined,
       referred_by: referredBy || undefined,
     };
 
@@ -433,7 +452,7 @@ export default function Checkout() {
           <div className="order-1 lg:order-2">
             <div className="bg-white dark:bg-[#0B1121] rounded-2xl border border-black/8 dark:border-white/10 p-5 sm:p-7 shadow-card">
               {/* Plan picker */}
-              {!isLaunch && (
+              {!startedWithLaunch && (
                 <div className="mb-6">
                   <div className="text-xs font-bold text-gray-500 dark:text-slate-400 uppercase tracking-wider mb-3">Escolha seu plano</div>
                   <div className="grid grid-cols-3 gap-2">
