@@ -195,77 +195,11 @@ function buildDefaultGovernanceFixtures(tableName) {
     tableName === 'customer_consents' ||
     tableName === 'cookie_consent_logs' ||
     tableName === 'privacy_audit_logs' ||
-    tableName === 'audit_logs'
+    tableName === 'audit_logs' ||
+    tableName === 'security_events' ||
+    tableName === 'security_rate_limits'
   ) {
     return [];
-  }
-
-  if (tableName === 'security_events') {
-    return [
-      {
-        id: 'sec-ev-1',
-        event_type: 'cross_tenant_attempt',
-        severity: 'critical',
-        actor_email: 'recepcao@barbearia.local',
-        company_id: DEFAULT_SECONDARY_COMPANY_ID,
-        ip_address: '201.18.99.42',
-        route: '/api/customers/export',
-        blocked: true,
-        created_at: isoAgo(45),
-        created_date: isoAgo(45),
-      },
-      {
-        id: 'sec-ev-2',
-        event_type: 'brute_force_attempt',
-        severity: 'high',
-        actor_email: 'unknown@attacker.net',
-        company_id: DEFAULT_PRIMARY_COMPANY_ID,
-        ip_address: '185.220.101.14',
-        route: '/login',
-        blocked: true,
-        created_at: isoAgo(110),
-        created_date: isoAgo(110),
-      },
-      {
-        id: 'sec-ev-3',
-        event_type: 'rate_limit_exceeded',
-        severity: 'medium',
-        actor_email: 'bot_scanner@external.io',
-        company_id: DEFAULT_PRIMARY_COMPANY_ID,
-        ip_address: '45.155.205.9',
-        route: '/agendar/BarbeariaGregos',
-        blocked: true,
-        created_at: isoAgo(220),
-        created_date: isoAgo(220),
-      },
-    ];
-  }
-
-  if (tableName === 'security_rate_limits') {
-    return [
-      {
-        id: 'rl-1',
-        ip: '185.220.101.14',
-        identifier: '185.220.101.14',
-        route: '/login',
-        attempts: 15,
-        is_blocked: true,
-        blocked_until: new Date(now + 45 * 60 * 1000).toISOString(),
-        created_at: isoAgo(20),
-        created_date: isoAgo(20),
-      },
-      {
-        id: 'rl-2',
-        ip: '45.155.205.9',
-        identifier: '45.155.205.9',
-        route: '/api/public/slots',
-        attempts: 120,
-        is_blocked: true,
-        blocked_until: new Date(now + 30 * 60 * 1000).toISOString(),
-        created_at: isoAgo(40),
-        created_date: isoAgo(40),
-      },
-    ];
   }
 
   if (tableName === 'feature_flags') {

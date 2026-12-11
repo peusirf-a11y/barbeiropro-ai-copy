@@ -193,19 +193,16 @@ export default function MasterSecurityCenter() {
         <KpiCard label="Ações LGPD"            value={stats.lgpd}        icon={UserX}         color="blue" />
       </div>
 
-      {/* Políticas de Proteção Ativas */}
+      {/* Políticas e Mecanismos Preventivos de Segurança */}
       <div className="bg-card rounded-2xl border border-border p-4 shadow-sm" data-testid="master-security-active-policies">
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
             <Lock className="w-4 h-4 text-emerald-500" />
             <div>
-              <h2 className="font-bold text-sm text-foreground">Políticas de Proteção Ativas (Active Protection Policies)</h2>
-              <p className="text-[11px] text-muted-foreground">Controles preventivos e bloqueios automáticos aplicados em tempo real</p>
+              <h2 className="font-bold text-sm text-foreground">Políticas e Mecanismos Preventivos de Segurança</h2>
+              <p className="text-[11px] text-muted-foreground">Controles preventivos e bloqueios automáticos integrados à arquitetura</p>
             </div>
           </div>
-          <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-            <CheckCircle2 className="w-3.5 h-3.5" /> 4 Políticas Ativas
-          </span>
         </div>
         <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
           {[
