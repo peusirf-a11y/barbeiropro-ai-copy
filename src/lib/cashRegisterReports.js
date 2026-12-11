@@ -31,7 +31,7 @@ export function buildRegisterSummaries(registers, allEntries, professionalsMap =
         totalSuprimento: round(totalSuprimento),
         expected: round(expected),
         final: r.final_amount != null ? round(r.final_amount) : null,
-        difference: r.difference != null ? round(r.difference) : null,
+        difference: r.final_amount != null ? round(Number(r.final_amount) - Number(expected)) : (r.difference != null ? round(r.difference) : null),
         breakdown,
       },
     };

@@ -23,7 +23,8 @@ export default function HistoryTable({ summaries, onSelect, onExport }) {
         {summaries.map(s => {
           const r = s.register;
           const t = s.totals;
-          const hasDiff = t.difference != null && t.difference !== 0;
+          const diffVal = t.difference != null ? t.difference : (t.final != null ? t.final - t.expected : 0);
+          const hasDiff = Math.abs(diffVal) >= 0.01;
           return (
             <div key={r.id} className="flex items-center gap-3 p-4 hover:bg-white/[0.04] transition-colors group">
               <button
@@ -39,16 +40,16 @@ export default function HistoryTable({ summaries, onSelect, onExport }) {
                   </span>
                   {hasDiff ? (
                     <span className={`inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded-full border ${
-                      t.difference > 0
-                        ? 'bg-emerald-400/[0.12] text-emerald-200 border-emerald-400/30'
+                      diffVal > 0
+                        ? 'bg-blue-400/[0.12] text-blue-200 border-blue-400/30'
                         : 'bg-rose-400/[0.12] text-rose-200 border-rose-400/30'
                     }`}>
                       <AlertTriangle className="w-3 h-3" />
-                      {t.difference > 0 ? `+${fmt(t.difference)}` : fmt(t.difference)}
+                      {diffVal > 0 ? `+${fmt(diffVal)}` : fmt(diffVal)} — Divergência
                     </span>
                   ) : (
                     <span className="inline-flex items-center gap-1 text-[10px] font-bold px-1.5 py-0.5 rounded-full border bg-emerald-400/[0.12] text-emerald-200 border-emerald-400/30">
-                      <CheckCircle2 className="w-3 h-3" />Sem divergência
+                      <CheckCircle2 className="w-3 h-3" />Bateu ✓ (R$ 0,00)
                     </span>
                   )}
                 </div>

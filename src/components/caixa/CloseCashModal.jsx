@@ -8,18 +8,22 @@ const fmt = (v) => `R$ ${(Number(v) || 0).toFixed(2).replace('.', ',')}`;
 export default function CloseCashModal({ open, onClose, totals, form, setForm, onConfirm, loading }) {
   const expectedVal = Number(totals?.expected || 0);
   const rawStr = String(form.final_amount ?? '').replace(/[R$\s]/g, '').trim();
-  const effectiveStr = rawStr === '' ? String(expectedVal) : rawStr;
-  const parsedCounted = Number(effectiveStr.replace(',', '.'));
-  const counted = Number.isFinite(parsedCounted) ? parsedCounted : expectedVal;
-  const diff = +(counted - expectedVal).toFixed(2);
+  const hasInput = rawStr !== '';
+  const parsedCounted = Number(rawStr.replace(',', '.'));
+  const counted = hasInput && Number.isFinite(parsedCounted) ? parsedCounted : NaN;
+  const diff = Number.isFinite(counted) ? +(counted - expectedVal).toFixed(2) : 0;
   const breakdownEntries = Object.entries(totals?.breakdown || {});
 
   const handleConfirm = (e) => {
     if (e?.preventDefault) e.preventDefault();
     if (loading) return;
+    if (!hasInput || !Number.isFinite(parsedCounted)) {
+      alert('Digite o saldo contado em gaveta para fechar o caixa.');
+      return;
+    }
     onConfirm({
       ...form,
-      final_amount: rawStr === '' ? String(expectedVal.toFixed(2)) : rawStr,
+      final_amount: rawStr,
     });
   };
 
@@ -41,7 +45,7 @@ export default function CloseCashModal({ open, onClose, totals, form, setForm, o
             type="button"
             data-testid="confirm-close-cash-btn"
             onClick={handleConfirm}
-            disabled={loading}
+            disabled={loading || !hasInput || !Number.isFinite(parsedCounted)}
             className="flex-1 min-h-[44px] px-4 bg-[#2563EB] hover:bg-[#1D4ED8] text-white rounded-xl text-sm font-bold disabled:opacity-50 shadow-sm transition-all cursor-pointer"
           >
             {loading ? 'Fechando...' : 'Confirmar Fechamento'}
@@ -99,9 +103,19 @@ export default function CloseCashModal({ open, onClose, totals, form, setForm, o
             onChange={e => setForm(p => ({ ...p, final_amount: e.target.value }))}
             className="w-full px-3.5 py-2.5 bg-[#FFFFFF] dark:bg-[#171827] border border-[#E5E7EF] dark:border-[#232538] rounded-xl text-sm text-[#171827] dark:text-white focus:outline-none focus:border-[#2563EB] focus:ring-1 focus:ring-[#2563EB]/25 font-bold tabular-nums"
           />
-          <div className={`text-xs font-bold mt-1.5 tabular-nums ${diff === 0 ? 'text-emerald-600 dark:text-emerald-400' : diff > 0 ? 'text-[#2563EB] dark:text-blue-400' : 'text-amber-600 dark:text-amber-400'}`}>
-            {diff === 0 ? '✓ Valor confere perfeitamente com o esperado' : `${diff > 0 ? '+' : ''}${fmt(Math.abs(diff))} ${diff > 0 ? 'de sobra' : 'de falta'}`}
-          </div>
+          {!hasInput ? (
+            <div className="text-xs font-bold mt-1.5 text-amber-600 dark:text-amber-400">
+              Digite o saldo contado em gaveta para fechar o caixa (obrigatório).
+            </div>
+          ) : !Number.isFinite(parsedCounted) ? (
+            <div className="text-xs font-bold mt-1.5 text-rose-600 dark:text-rose-400">
+              Valor inválido. Digite um número válido.
+            </div>
+          ) : (
+            <div className={`text-xs font-bold mt-1.5 tabular-nums ${diff === 0 ? 'text-emerald-600 dark:text-emerald-400' : diff > 0 ? 'text-[#2563EB] dark:text-blue-400' : 'text-amber-600 dark:text-amber-400'}`}>
+              {diff === 0 ? '✓ Valor confere perfeitamente com o esperado' : `${diff > 0 ? '+' : ''}${fmt(Math.abs(diff))} ${diff > 0 ? 'de sobra' : 'de falta'}`}
+            </div>
+          )}
         </div>
 
         <div>

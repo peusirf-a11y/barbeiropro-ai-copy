@@ -53,14 +53,20 @@ export default function CashRegisterDetailModal({ open, onClose, summary, onExpo
           <div className="border-t border-dashed border-white/10 my-2" />
           <Line label="Saldo esperado" value={fmt(t.expected)} bold />
           {t.final != null && <Line label="Conferido"    value={fmt(t.final)} bold />}
-          {t.difference != null && (
-            <Line
-              label="Diferença"
-              value={`${t.difference > 0 ? '+' : ''}${fmt(t.difference)}`}
-              color={t.difference >= 0 ? 'text-emerald-300' : 'text-rose-300'}
-              bold
-            />
-          )}
+          {(() => {
+            const finalVal = t.final != null ? Number(t.final) : Number(t.expected);
+            const expectedVal = Number(t.expected || 0);
+            const recalculatedDiff = +(finalVal - expectedVal).toFixed(2);
+            const isExact = Math.abs(recalculatedDiff) < 0.01;
+            return (
+              <Line
+                label="Diferença"
+                value={isExact ? 'R$ 0,00 (Bateu ✓)' : `${recalculatedDiff > 0 ? '+' : ''}${fmt(recalculatedDiff)} — Divergência`}
+                color={isExact ? 'text-emerald-300' : recalculatedDiff > 0 ? 'text-blue-300' : 'text-rose-300'}
+                bold
+              />
+            );
+          })()}
           {r.notes && <div className="mt-3 text-xs italic text-white/55">"{r.notes}"</div>}
         </div>
 

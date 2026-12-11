@@ -421,18 +421,19 @@ export default function AppCaixa() {
               } : null);
 
               if (!rec) return null;
-              const isExact = Math.abs(rec.difference) < 0.01;
-              const isPositive = rec.difference > 0;
+              const recalculatedDiff = +(Number(rec.final_amount) - Number(rec.expected)).toFixed(2);
+              const isExact = Math.abs(recalculatedDiff) < 0.01;
+              const isPositive = recalculatedDiff > 0;
 
               return (
                 <div
                   data-testid="cash-register-reconciliation-summary"
-                  className="rounded-2xl border border-emerald-200 dark:border-emerald-800/40 bg-emerald-50 dark:bg-emerald-950/20 shadow-sm p-5 sm:p-6 space-y-4"
+                  className={`rounded-2xl border ${isExact ? 'border-emerald-200 dark:border-emerald-800/40 bg-emerald-50 dark:bg-emerald-950/20' : 'border-amber-200 dark:border-amber-800/40 bg-amber-50 dark:bg-amber-950/20'} shadow-sm p-5 sm:p-6 space-y-4`}
                 >
                   <div className="flex items-center justify-between flex-wrap gap-2">
                     <div>
-                      <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 mb-1.5">
-                        Caixa Fechado e Conciliado
+                      <span className={`inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full border ${isExact ? 'bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800' : 'bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'} mb-1.5`}>
+                        {isExact ? 'Caixa Fechado e Conciliado' : 'Caixa Fechado com Divergência'}
                       </span>
                       <h2 className="text-base sm:text-lg font-bold text-[#171827] dark:text-white">
                         Resumo de Fechamento e Conciliação Diária
@@ -473,7 +474,7 @@ export default function AppCaixa() {
                           isExact ? 'text-emerald-600 dark:text-emerald-400' : isPositive ? 'text-[#2563EB] dark:text-blue-400' : 'text-amber-600 dark:text-amber-400'
                         }`}
                       >
-                        {isExact ? 'R$ 0,00 (Bateu ✓)' : `${isPositive ? '+' : ''}${fmt(rec.difference)}`}
+                        {isExact ? 'R$ 0,00 (Bateu ✓)' : `${isPositive ? '+' : ''}${fmt(recalculatedDiff)} — Divergência`}
                       </div>
                     </div>
                   </div>
