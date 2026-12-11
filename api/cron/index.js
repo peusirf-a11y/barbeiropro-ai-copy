@@ -1,7 +1,7 @@
-// /api/cron/promo-raise.js — Endpoint Cron protegido por CRON_SECRET
-// Verifica assinaturas Master com promoção 'lancamento' (R$ 79) expirada (3+ meses)
-// e aciona o sync idempotente existente (handleSyncAsaasSubscription) para subir para R$ 119.
+// /api/cron/index.js — Endpoint Cron unificado (WhatsApp Reminders & Promo Raise) protegido por CRON_SECRET
+// Reduz o número total de Serverless Functions para ficar dentro do limite do plano Hobby da Vercel (máx 12).
 
+import { handleWhatsAppRemindersCron } from '../../src/server/whatsappAutomation.js';
 import { getSupabaseAdmin } from '../../src/server/evolutionWhatsAppHandler.js';
 import { handleSyncAsaasSubscription } from '../../src/server/subscribeHandler.js';
 
@@ -111,7 +111,7 @@ export default async function handler(req, res) {
     return res.status(405).json({
       success: false,
       error: 'METHOD_NOT_ALLOWED',
-      message: 'Utilize GET ou POST para executar o cron de promoção.',
+      message: 'Utilize GET ou POST para executar os crons.',
     });
   }
 
@@ -153,104 +153,130 @@ export default async function handler(req, res) {
     });
   }
 
-  try {
-    const sb = getSupabaseAdmin();
-    const now = new Date();
-    const nowMs = now.getTime();
-    const globalAsaasKeyValid = hasValidGlobalAsaasKey(env);
+  // Determina qual cron executar com base no path ou query `action`
+  const urlPath = String(req.url || '').split('?')[0];
+  const queryAction = String(req.query?.action || body?.action || '').toLowerCase();
+  const isPromoRaise = urlPath.includes('promo-raise') || queryAction === 'promo-raise';
 
-    const filterCompanyId = req.query?.company_id || body?.company_id || null;
-    let query = sb.from('companies').select('*').limit(1000);
-    if (filterCompanyId) {
-      query = query.eq('id', filterCompanyId);
-    }
+  res.setHeader('Cache-Control', 'no-store');
 
-    const { data: companies, error: dbErr } = await query;
-    if (dbErr) {
-      return res.status(500).json({
-        success: false,
-        error: 'DB_ERROR',
-        message: dbErr.message,
-      });
-    }
+  if (isPromoRaise) {
+    try {
+      const sb = getSupabaseAdmin();
+      const now = new Date();
+      const nowMs = now.getTime();
+      const globalAsaasKeyValid = hasValidGlobalAsaasKey(env);
 
-    const candidates = (companies || []).filter((comp) => isEligiblePromoCandidate(comp, nowMs));
-    const upgraded = [];
-    const skipped = [];
-    const errors = [];
-
-    for (const comp of candidates) {
-      const billingMeta = getBillingMeta(comp);
-      const subId = comp.asaas_subscription_id || billingMeta.asaas_subscription_id || null;
-      const ownAsaasKey = String(comp.asaas_api_key || '').trim();
-
-      if (!ownAsaasKey && !globalAsaasKeyValid) {
-        skipped.push({
-          company_id: comp.id,
-          company_name: comp.name || null,
-          asaas_subscription_id: subId,
-          reason: 'MISSING_OWN_OR_GLOBAL_ASAAS_KEY',
-        });
-        continue;
+      const filterCompanyId = req.query?.company_id || body?.company_id || null;
+      let query = sb.from('companies').select('*').limit(1000);
+      if (filterCompanyId) {
+        query = query.eq('id', filterCompanyId);
       }
 
-      try {
-        const syncRes = await handleSyncAsaasSubscription({ company_id: comp.id });
-        const syncBody = syncRes?.body || {};
+      const { data: companies, error: dbErr } = await query;
+      if (dbErr) {
+        return res.status(500).json({
+          success: false,
+          error: 'DB_ERROR',
+          message: dbErr.message,
+        });
+      }
 
-        if ((syncRes?.status && syncRes.status >= 400) || syncBody.success === false) {
-          errors.push({
-            company_id: comp.id,
-            company_name: comp.name || null,
-            asaas_subscription_id: subId,
-            error: syncBody.error || syncBody.message || 'SYNC_FAILED',
-          });
-          continue;
-        }
+      const candidates = (companies || []).filter((comp) => isEligiblePromoCandidate(comp, nowMs));
+      const upgraded = [];
+      const skipped = [];
+      const errors = [];
 
-        if (syncBody.promo_upgraded === true) {
-          upgraded.push({
-            company_id: comp.id,
-            company_name: comp.name || null,
-            asaas_subscription_id: subId,
-            previous_value: MASTER_LAUNCH_PROMO_PRICE,
-            new_value: syncBody.subscription_value ?? 119,
-          });
-        } else {
+      for (const comp of candidates) {
+        const billingMeta = getBillingMeta(comp);
+        const subId = comp.asaas_subscription_id || billingMeta.asaas_subscription_id || null;
+        const ownAsaasKey = String(comp.asaas_api_key || '').trim();
+
+        if (!ownAsaasKey && !globalAsaasKeyValid) {
           skipped.push({
             company_id: comp.id,
             company_name: comp.name || null,
             asaas_subscription_id: subId,
-            synced: Boolean(syncBody.synced),
-            subscription_value: syncBody.subscription_value ?? null,
-            reason: syncBody.synced ? 'NOT_UPGRADED_OR_ALREADY_REGULAR' : 'SYNC_NOT_EXECUTED',
+            reason: 'MISSING_OWN_OR_GLOBAL_ASAAS_KEY',
+          });
+          continue;
+        }
+
+        try {
+          const syncRes = await handleSyncAsaasSubscription({ company_id: comp.id });
+          const syncBody = syncRes?.body || {};
+
+          if ((syncRes?.status && syncRes.status >= 400) || syncBody.success === false) {
+            errors.push({
+              company_id: comp.id,
+              company_name: comp.name || null,
+              asaas_subscription_id: subId,
+              error: syncBody.error || syncBody.message || 'SYNC_FAILED',
+            });
+            continue;
+          }
+
+          if (syncBody.promo_upgraded === true) {
+            upgraded.push({
+              company_id: comp.id,
+              company_name: comp.name || null,
+              asaas_subscription_id: subId,
+              previous_value: MASTER_LAUNCH_PROMO_PRICE,
+              new_value: syncBody.subscription_value ?? 119,
+            });
+          } else {
+            skipped.push({
+              company_id: comp.id,
+              company_name: comp.name || null,
+              asaas_subscription_id: subId,
+              synced: Boolean(syncBody.synced),
+              subscription_value: syncBody.subscription_value ?? null,
+              reason: syncBody.synced ? 'NOT_UPGRADED_OR_ALREADY_REGULAR' : 'SYNC_NOT_EXECUTED',
+            });
+          }
+        } catch (err) {
+          errors.push({
+            company_id: comp.id,
+            company_name: comp.name || null,
+            asaas_subscription_id: subId,
+            error: err?.message || 'UNEXPECTED_SYNC_ERROR',
           });
         }
-      } catch (err) {
-        errors.push({
-          company_id: comp.id,
-          company_name: comp.name || null,
-          asaas_subscription_id: subId,
-          error: err?.message || 'UNEXPECTED_SYNC_ERROR',
-        });
       }
-    }
 
-    res.setHeader('Cache-Control', 'no-store');
-    return res.status(200).json({
-      success: true,
-      executed_at: now.toISOString(),
-      total: candidates.length,
-      upgraded,
-      skipped,
-      errors,
+      return res.status(200).json({
+        success: true,
+        executed_at: now.toISOString(),
+        total: candidates.length,
+        upgraded,
+        skipped,
+        errors,
+      });
+    } catch (err) {
+      console.error('[Cron /api/cron/promo-raise] Erro inesperado:', err);
+      return res.status(500).json({
+        success: false,
+        error: 'CRON_INTERNAL_ERROR',
+        message: err?.message || 'Erro interno ao processar atualização promocional.',
+      });
+    }
+  }
+
+  // Padrão: whatsapp-reminders
+  try {
+    const result = await handleWhatsAppRemindersCron({
+      method: req.method,
+      headers: req.headers || {},
+      query: req.query || {},
+      body,
     });
+    return res.status(result.status || 200).json(result.body || result);
   } catch (err) {
-    console.error('[Cron /api/cron/promo-raise] Erro inesperado:', err);
+    console.error('[Cron /api/cron/whatsapp-reminders] Erro inesperado:', err);
     return res.status(500).json({
       success: false,
       error: 'CRON_INTERNAL_ERROR',
-      message: err?.message || 'Erro interno ao processar atualização promocional.',
+      message: err?.message || 'Erro interno ao processar lembretes.',
     });
   }
 }

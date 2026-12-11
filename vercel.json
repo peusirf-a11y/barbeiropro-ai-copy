@@ -9,6 +9,14 @@
       "destination": "/api/appointments/create?action=create-pix"
     },
     {
+      "source": "/api/cron/whatsapp-reminders",
+      "destination": "/api/cron/index"
+    },
+    {
+      "source": "/api/cron/promo-raise",
+      "destination": "/api/cron/index?action=promo-raise"
+    },
+    {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
     }
