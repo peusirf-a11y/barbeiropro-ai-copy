@@ -1,7 +1,9 @@
 // PricingSection — Secção pública de preços e planos da Landing Page (ocorte.app)
 // Apresenta os 3 planos comerciais: Clássico (R$ 69/mês), Master (R$ 79/mês - Oferta de Lançamento) e Exclusivo (R$ 249/mês).
 
+import { useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
+import { trackMetaEvent } from '@/lib/metaPixel';
 import { Check, Zap, Sparkles, Shield, ArrowRight, Lock, Crown, Scissors } from 'lucide-react';
 import SectionBadge from './SectionBadge';
 import GlowButton from './GlowButton';
@@ -171,6 +173,43 @@ const BASE_PLANS = [
 ];
 
 export default function PricingSection({ launchPromoActive = false }) {
+  const sectionRef = useRef(null);
+  const viewContentFiredRef = useRef(false);
+
+  // ViewContent quando a seção de planos/preços entra na tela (uma vez).
+  // Sem consentimento de marketing, o evento fica pendente e só é
+  // enviado se o visitante aceitar ainda nesta rota.
+  useEffect(() => {
+    const el = sectionRef.current;
+    if (!el || viewContentFiredRef.current) return undefined;
+    const fire = () => {
+      if (viewContentFiredRef.current) return;
+      viewContentFiredRef.current = true;
+      trackMetaEvent('ViewContent', {
+        content_name: 'Planos O CORTE',
+        content_category: 'planos',
+        content_ids: BASE_PLANS.map((plan) => plan.key),
+        content_type: 'product',
+        currency: 'BRL',
+      });
+    };
+    if (typeof IntersectionObserver === 'undefined') {
+      fire();
+      return undefined;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          fire();
+          observer.disconnect();
+        }
+      },
+      { threshold: 0.2 }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
   const plans = BASE_PLANS.map((plan) => {
     if (plan.key !== 'master' || !launchPromoActive) return plan;
     return {
@@ -186,7 +225,7 @@ export default function PricingSection({ launchPromoActive = false }) {
   });
 
   return (
-    <section id="precos" className="relative py-24 md:py-32 px-5 md:px-8 overflow-hidden">
+    <section ref={sectionRef} id="precos" className="relative py-24 md:py-32 px-5 md:px-8 overflow-hidden">
       {/* Luz ambiente de fundo */}
       <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[720px] h-[520px] bg-gradient-to-tr from-[#1D4ED8]/8 to-[#3B82F6]/6 dark:from-[#1D4ED8]/15 dark:to-[#3B82F6]/10 blur-[140px] pointer-events-none rounded-full" />
 
