@@ -16,6 +16,8 @@
  *   functional — preferências, tema, idioma
  */
 
+import { syncMetaPixelConsent } from './metaPixel';
+
 const STORAGE_KEY = 'ocorte_cookie_consent';
 const POLICY_VERSION = 'v1.0';
 const EXPIRY_MONTHS = 6; // revalidar a cada 6 meses
@@ -222,10 +224,9 @@ function _applyConsent(state) {
     _loadGoogleAnalytics();
   }
 
-  // Marketing
-  if (accepted.includes('marketing')) {
-    _loadMetaPixel();
-  }
+  // Marketing (Meta Pixel): só inicializa/dispara com consentimento
+  // e em rota de aquisição; na recusa, revoga o consentimento do Pixel.
+  syncMetaPixelConsent(accepted.includes('marketing'));
 }
 
 function _loadGoogleAnalytics() {
@@ -240,20 +241,6 @@ function _loadGoogleAnalytics() {
   window.gtag = function() { window.dataLayer.push(arguments); };
   window.gtag('js', new Date());
   window.gtag('config', gaId, { anonymize_ip: true });
-}
-
-function _loadMetaPixel() {
-  const pixelId = window.META_PIXEL_ID;
-  if (!pixelId || document.querySelector(`script[src*="connect.facebook.net"]`)) return;
-  !function(f,b,e,v,n,t,s) {
-    if(f.fbq)return;n=f.fbq=function(){n.callMethod?n.callMethod.apply(n,arguments):n.queue.push(arguments)};
-    if(!f._fbq)f._fbq=n;n.push=n;n.loaded=!0;n.version='2.0';
-    n.queue=[];t=b.createElement(e);t.async=!0;
-    t.src=v;s=b.getElementsByTagName(e)[0];
-    s.parentNode.insertBefore(t,s)
-  }(window,document,'script','https://connect.facebook.net/en_US/fbevents.js');
-  window.fbq('init', pixelId);
-  window.fbq('track', 'PageView');
 }
 
 function _removeTrackingCookies() {
