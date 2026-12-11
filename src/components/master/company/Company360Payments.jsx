@@ -37,43 +37,7 @@ export default function Company360Payments({ company = {}, plan = null, paymentH
   const planAmount = Number(plan?.price_monthly || plan?.price || 149.9);
   const planLabel = plan?.name || company.plan_name || 'Master';
 
-  const invoices = Array.isArray(paymentHistory) && paymentHistory.length > 0
-    ? paymentHistory
-    : [
-        {
-          id: `pay-${company.id || '360'}-01`,
-          invoice_number: 'FAT-2026-11',
-          description: `Assinatura Mensal — Plano ${planLabel}`,
-          amount: planAmount,
-          status: 'paid',
-          status_label: 'Pago / Confirmado',
-          payment_method: 'PIX / Asaas',
-          paid_at: '2026-11-05T10:15:00.000Z',
-          due_date: '2026-11-05',
-        },
-        {
-          id: `pay-${company.id || '360'}-02`,
-          invoice_number: 'FAT-2026-10',
-          description: `Assinatura Mensal — Plano ${planLabel}`,
-          amount: planAmount,
-          status: 'paid',
-          status_label: 'Pago / Confirmado',
-          payment_method: 'PIX / Asaas',
-          paid_at: '2026-10-05T09:42:00.000Z',
-          due_date: '2026-10-05',
-        },
-        {
-          id: `pay-${company.id || '360'}-03`,
-          invoice_number: 'FAT-2026-09',
-          description: `Assinatura Mensal — Plano ${planLabel}`,
-          amount: planAmount,
-          status: 'paid',
-          status_label: 'Pago / Confirmado',
-          payment_method: 'Cartão de Crédito',
-          paid_at: '2026-09-05T11:05:00.000Z',
-          due_date: '2026-09-05',
-        },
-      ];
+  const invoices = Array.isArray(paymentHistory) ? paymentHistory : [];
 
   return (
     <div className="space-y-4">
@@ -89,43 +53,49 @@ export default function Company360Payments({ company = {}, plan = null, paymentH
               <p className="text-[11px] text-muted-foreground">Faturas, cobranças recorrentes e transações do plano {planLabel}</p>
             </div>
           </div>
-          <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-500 border border-emerald-500/30">
+          <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-slate-500/15 text-slate-400 border border-slate-500/30">
             {invoices.length} faturas registradas
           </span>
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-border bg-muted/40">
-                <th className="text-left text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-4 py-3">Fatura</th>
-                <th className="text-left text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-4 py-3">Descrição / Plano</th>
-                <th className="text-left text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-4 py-3">Vencimento / Pagamento</th>
-                <th className="text-left text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-4 py-3">Método</th>
-                <th className="text-left text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-4 py-3">Valor</th>
-                <th className="text-left text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-4 py-3">Status</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border">
-              {invoices.map((inv) => (
-                <tr key={inv.id} className="hover:bg-muted/40 transition-colors" data-testid="billing-history-row">
-                  <td className="px-4 py-3 font-mono text-xs font-semibold text-foreground">{inv.invoice_number}</td>
-                  <td className="px-4 py-3 text-xs font-medium text-foreground">{inv.description}</td>
-                  <td className="px-4 py-3 text-xs text-muted-foreground whitespace-nowrap">
-                    {inv.paid_at ? format(new Date(inv.paid_at), 'dd/MM/yyyy HH:mm') : inv.due_date}
-                  </td>
-                  <td className="px-4 py-3 text-xs text-muted-foreground">{inv.payment_method}</td>
-                  <td className="px-4 py-3 text-xs font-bold text-foreground">
-                    R$ {Number(inv.amount || 0).toFixed(2).replace('.', ',')}
-                  </td>
-                  <td className="px-4 py-3">
-                    <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500 border border-emerald-500/30">
-                      <CheckCircle2 className="w-3 h-3" /> {inv.status_label || 'Pago'}
-                    </span>
-                  </td>
+          {invoices.length === 0 ? (
+            <div className="p-8 text-center text-muted-foreground text-sm">
+              Nenhuma fatura registrada
+            </div>
+          ) : (
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-border bg-muted/40">
+                  <th className="text-left text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-4 py-3">Fatura</th>
+                  <th className="text-left text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-4 py-3">Descrição / Plano</th>
+                  <th className="text-left text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-4 py-3">Vencimento / Pagamento</th>
+                  <th className="text-left text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-4 py-3">Método</th>
+                  <th className="text-left text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-4 py-3">Valor</th>
+                  <th className="text-left text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-4 py-3">Status</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {invoices.map((inv) => (
+                  <tr key={inv.id} className="hover:bg-muted/40 transition-colors" data-testid="billing-history-row">
+                    <td className="px-4 py-3 font-mono text-xs font-semibold text-foreground">{inv.invoice_number}</td>
+                    <td className="px-4 py-3 text-xs font-medium text-foreground">{inv.description}</td>
+                    <td className="px-4 py-3 text-xs text-muted-foreground whitespace-nowrap">
+                      {inv.paid_at ? format(new Date(inv.paid_at), 'dd/MM/yyyy HH:mm') : inv.due_date}
+                    </td>
+                    <td className="px-4 py-3 text-xs text-muted-foreground">{inv.payment_method}</td>
+                    <td className="px-4 py-3 text-xs font-bold text-foreground">
+                      R$ {Number(inv.amount || 0).toFixed(2).replace('.', ',')}
+                    </td>
+                    <td className="px-4 py-3">
+                      <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500 border border-emerald-500/30">
+                        <CheckCircle2 className="w-3 h-3" /> {inv.status_label || 'Pago'}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
         </div>
       </div>
 

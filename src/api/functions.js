@@ -1707,43 +1707,8 @@ export async function invokeFunction(functionName, payload = {}) {
           ];
         }
 
-        // 5. Histórico de pagamentos da assinatura SaaS da barbearia
-        const nowMs = Date.now();
-        const paymentHistory = [
-          {
-            id: `pay_${companyId.slice(0, 6)}_nov26`,
-            invoice_number: 'FAT-2026-11',
-            description: `Mensalidade SaaS O CORTE — Plano ${plan.name || 'Starter'}`,
-            amount: mrrValue,
-            payment_method: company.card_last_digits ? `Cartão •••• ${company.card_last_digits}` : 'PIX / Boleto Asaas',
-            status: 'CONFIRMED',
-            paid_at: new Date(nowMs - 3 * 24 * 60 * 60 * 1000).toISOString(),
-            due_date: new Date(nowMs - 3 * 24 * 60 * 60 * 1000).toISOString(),
-            provider: 'Asaas',
-          },
-          {
-            id: `pay_${companyId.slice(0, 6)}_oct26`,
-            invoice_number: 'FAT-2026-10',
-            description: `Mensalidade SaaS O CORTE — Plano ${plan.name || 'Starter'}`,
-            amount: mrrValue,
-            payment_method: company.card_last_digits ? `Cartão •••• ${company.card_last_digits}` : 'PIX / Boleto Asaas',
-            status: 'CONFIRMED',
-            paid_at: new Date(nowMs - 33 * 24 * 60 * 60 * 1000).toISOString(),
-            due_date: new Date(nowMs - 33 * 24 * 60 * 60 * 1000).toISOString(),
-            provider: 'Asaas',
-          },
-          {
-            id: `pay_${companyId.slice(0, 6)}_sep26`,
-            invoice_number: 'FAT-2026-09',
-            description: `Mensalidade SaaS O CORTE — Plano ${plan.name || 'Starter'}`,
-            amount: mrrValue,
-            payment_method: company.card_last_digits ? `Cartão •••• ${company.card_last_digits}` : 'PIX / Boleto Asaas',
-            status: 'CONFIRMED',
-            paid_at: new Date(nowMs - 63 * 24 * 60 * 60 * 1000).toISOString(),
-            due_date: new Date(nowMs - 63 * 24 * 60 * 60 * 1000).toISOString(),
-            provider: 'Asaas',
-          },
-        ];
+        // 5. Histórico de pagamentos da assinatura SaaS da barbearia (vazio por padrão se não houver cobrança real no Asaas)
+        const paymentHistory = [];
 
         return {
           data: {
