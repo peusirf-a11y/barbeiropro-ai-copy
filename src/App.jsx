@@ -11,6 +11,7 @@ import UserNotRegisteredError from '@/components/UserNotRegisteredError';
 import ErrorBoundary from '@/components/ErrorBoundary';
 import { ThemeProvider } from '@/theme/ThemeProvider';
 import CookieConsentProvider from '@/components/cookies/CookieConsentProvider';
+import { MetaPixelRouteTracker } from '@/lib/metaPixel';
 import RootRedirect from '@/components/RootRedirect';
 import RecoveryRedirectHandler from '@/components/RecoveryRedirectHandler';
 import { ActiveUnitProvider } from '@/hooks/useActiveUnit';
@@ -134,6 +135,7 @@ function App() {
        <ActiveUnitProvider>
          <Router>
             <RecoveryRedirectHandler />
+            <MetaPixelRouteTracker />
           <Routes>
             {/* ── PUBLIC ROUTES ── */}
             {/* "/" = login automático (app/APK abre direto no login).
