@@ -34,7 +34,7 @@ export default function PoliticaDePrivacidade() {
             Política de Privacidade
           </h1>
           <p className="text-xs text-[#55596A] dark:text-white/50">
-            Última atualização: 28 de outubro de 2026 · Plataforma O CORTE (https://ocorte.app)
+            Última atualização: 11 de dezembro de 2026 · Plataforma O CORTE (https://ocorte.app)
           </p>
         </div>
 
@@ -59,15 +59,15 @@ export default function PoliticaDePrivacidade() {
         </Section>
 
         <Section title="3. Finalidades do Tratamento">
-          Utilizamos os dados estritamente para: disponibilizar e manter as funcionalidades contratadas no <strong>O CORTE</strong>, processar cobranças e repasses, autenticar usuários com segurança, enviar notificações operacionais e permitir o agendamento online pelos clientes das barbearias.
+          Utilizamos os dados para: disponibilizar e manter as funcionalidades contratadas no <strong>O CORTE</strong>, processar cobranças e repasses, autenticar usuários com segurança, enviar notificações operacionais e permitir o agendamento online pelos clientes das barbearias. Com o consentimento de marketing do visitante, também utilizamos cookies e tecnologias semelhantes (Meta Pixel) nas páginas públicas de apresentação, planos, parceiros e cadastro para medir o desempenho de campanhas e realizar remarketing; os eventos enviados não incluem nome, e-mail, telefone ou documento.
         </Section>
 
         <Section title="4. Bases Legais (Art. 7º da LGPD)">
-          O tratamento de dados fundamenta-se na <strong>execução de contrato</strong> (prestação dos serviços da plataforma), no <strong>cumprimento de obrigação legal ou regulatória</strong> (guarda de registros fiscais e de conexão), no <strong>legítimo interesse</strong> (segurança da informação e prevenção a fraudes) e no <strong>consentimento</strong> quando aplicável.
+          O tratamento de dados fundamenta-se na <strong>execução de contrato</strong> (prestação dos serviços da plataforma), no <strong>cumprimento de obrigação legal ou regulatória</strong> (guarda de registros fiscais e de conexão), no <strong>legítimo interesse</strong> (segurança da informação e prevenção a fraudes) e no <strong>consentimento</strong> do visitante para cookies de marketing, medição de campanhas e remarketing (Meta Pixel), que pode ser recusado ou revogado a qualquer momento nas preferências de cookies.
         </Section>
 
         <Section title="5. Compartilhamento Seguro com Operadores">
-          Compartilhamos dados apenas com provedores de infraestrutura essenciais para a operação da plataforma:
+          Compartilhamos dados com os provedores e parceiros abaixo, limitados às finalidades descritas nesta política:
           <ul className="list-disc list-inside mt-2 space-y-1 text-[#55596A] dark:text-white/75">
             <li>
               <strong>Asaas:</strong> processamento seguro de pagamentos via Pix, boleto e cartão de crédito.
@@ -75,9 +75,12 @@ export default function PoliticaDePrivacidade() {
             <li>
               <strong>Provedores de Nuvem e Banco de Dados (Supabase / Cloud):</strong> armazenamento criptografado com isolamento por barbearia (Row Level Security).
             </li>
+            <li>
+              <strong>Meta Platforms (Meta Pixel):</strong> medição de campanhas e remarketing nas páginas públicas de aquisição, somente após o consentimento de marketing no banner de cookies. A Meta atua como operadora/destinatária dos eventos de navegação e conversão (sem nome, e-mail, telefone ou documento nos parâmetros enviados pelo O CORTE) e trata esses dados conforme a política de privacidade da própria Meta.
+            </li>
           </ul>
           <span className="block mt-3 font-semibold text-emerald-700 dark:text-emerald-300">
-            O CORTE jamais comercializa ou cede dados pessoais a terceiros para fins publicitários.
+            O CORTE não comercializa dados pessoais. O compartilhamento para medição e remarketing ocorre apenas com o consentimento de marketing do visitante, que pode recusá-lo ou revogá-lo a qualquer momento nas preferências de cookies; sem esse consentimento, o Meta Pixel não é carregado e nenhum evento é enviado.
           </span>
         </Section>
 
