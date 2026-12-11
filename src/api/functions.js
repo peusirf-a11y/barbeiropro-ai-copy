@@ -2939,21 +2939,29 @@ export async function invokeFunction(functionName, payload = {}) {
             }
           }
 
-          // 2. Mescla com lista local de parceiros (localStorage ocorte_partner_leads + defaultPartners ativos)
+          // 2. Mescla com lista local de parceiros (localStorage ocorte_partner_leads)
           let localPartners = [];
           try {
             if (typeof window !== 'undefined') {
               const rawLeads = localStorage.getItem('ocorte_partner_leads');
-              localPartners = rawLeads ? JSON.parse(rawLeads) : [];
+              if (rawLeads) {
+                const parsed = JSON.parse(rawLeads);
+                localPartners = (Array.isArray(parsed) ? parsed : []).filter(
+                  (p) =>
+                    p.id !== 'partner-seed-01' &&
+                    p.id !== 'partner-seed-02' &&
+                    !String(p.id || '').startsWith('partner-seed-pending-') &&
+                    p.email !== 'rafael.parceiro@ocorte.app' &&
+                    p.email !== 'camila.consultoria@ocorte.app' &&
+                    p.email !== 'rafael.mendes@ocorte.app' &&
+                    p.email !== 'camila.rocha@ocorte.app'
+                );
+                localStorage.setItem('ocorte_partner_leads', JSON.stringify(localPartners));
+              }
             }
           } catch (_) {}
 
-          // Se localStorage estiver vazio, inclui apenas os partners ativos padrão (Rafael e Camila)
-          const fallbackDefaultActive = [
-            { id: 'partner-seed-01', email: 'rafael.parceiro@ocorte.app', status: 'active' },
-            { id: 'partner-seed-02', email: 'camila.consultoria@ocorte.app', status: 'active' },
-          ];
-          const combinedLocal = localPartners.length > 0 ? localPartners : fallbackDefaultActive;
+          const combinedLocal = localPartners;
 
           combinedLocal
             .filter(
@@ -5186,98 +5194,8 @@ export async function invokeFunction(functionName, payload = {}) {
         const nowIso = new Date().toISOString();
         const currentCycleMonth = payload.month || nowIso.slice(0, 7);
 
-        const defaultPartners = [
-          {
-            id: 'partner-seed-01',
-            name: 'Rafael Mendes (Parceiro Ouro)',
-            full_name: 'Rafael Mendes (Parceiro Ouro)',
-            email: 'rafael.parceiro@ocorte.app',
-            phone: '11988776655',
-            whatsapp: '11988776655',
-            cpf_cnpj: '342.198.765-10',
-            pix_key: 'rafael.parceiro@ocorte.app',
-            referral_code: 'RAFAEL30',
-            status: 'active',
-            commission_percentage: 30,
-            commission_rate: 30,
-            created_at: new Date(Date.now() - 20 * 86400000).toISOString(),
-            created_date: new Date(Date.now() - 20 * 86400000).toISOString(),
-          },
-          {
-            id: 'partner-seed-02',
-            name: 'Camila Rocha Consultoria',
-            full_name: 'Camila Rocha Consultoria',
-            email: 'camila.consultoria@ocorte.app',
-            phone: '11977665544',
-            whatsapp: '11977665544',
-            cpf_cnpj: '28.419.501/0001-88',
-            pix_key: '28.419.501/0001-88',
-            referral_code: 'CAMILA30',
-            status: 'active',
-            commission_percentage: 30,
-            commission_rate: 30,
-            created_at: new Date(Date.now() - 12 * 86400000).toISOString(),
-            created_date: new Date(Date.now() - 12 * 86400000).toISOString(),
-          },
-        ];
-
-        const buildDefaultCommissions = (cycleMonth) => [
-          {
-            id: 'comm-seed-01',
-            partner_id: 'partner-seed-01',
-            partner_name: 'Rafael Mendes (Parceiro Ouro)',
-            partner_email: 'rafael.parceiro@ocorte.app',
-            pix_key: 'rafael.parceiro@ocorte.app',
-            referral_code: 'RAFAEL30',
-            company_id: '2213219d-8f49-4832-b0f4-7a1ccf083d7f',
-            company_name: 'Barbearia Gregos',
-            billing_cycle: 1,
-            month: cycleMonth,
-            invoice_amount: 119.0,
-            commission_percentage: 30,
-            amount: 35.7,
-            status: 'approved',
-            created_at: new Date(Date.now() - 5 * 86400000).toISOString(),
-            created_date: new Date(Date.now() - 5 * 86400000).toISOString(),
-          },
-          {
-            id: 'comm-seed-02',
-            partner_id: 'partner-seed-01',
-            partner_name: 'Rafael Mendes (Parceiro Ouro)',
-            partner_email: 'rafael.parceiro@ocorte.app',
-            pix_key: 'rafael.parceiro@ocorte.app',
-            referral_code: 'RAFAEL30',
-            company_id: '3586d977-1374-42a0-b9c7-366cab4ab6f7',
-            company_name: 'Barbearia QA Test 2026',
-            billing_cycle: 2,
-            month: cycleMonth,
-            invoice_amount: 249.0,
-            commission_percentage: 30,
-            amount: 74.7,
-            status: 'approved',
-            created_at: new Date(Date.now() - 3 * 86400000).toISOString(),
-            created_date: new Date(Date.now() - 3 * 86400000).toISOString(),
-          },
-          {
-            id: 'comm-seed-03',
-            partner_id: 'partner-seed-02',
-            partner_name: 'Camila Rocha Consultoria',
-            partner_email: 'camila.consultoria@ocorte.app',
-            pix_key: '28.419.501/0001-88',
-            referral_code: 'CAMILA30',
-            company_id: '31a32f2a-665d-494f-a71a-db75473fa4bb',
-            company_name: 'Studio Corte Imperial',
-            billing_cycle: 1,
-            month: cycleMonth,
-            invoice_amount: 119.0,
-            commission_percentage: 30,
-            amount: 35.7,
-            status: 'pending',
-            hold_until: new Date(Date.now() + 10 * 86400000).toISOString(),
-            created_at: new Date(Date.now() - 1 * 86400000).toISOString(),
-            created_date: new Date(Date.now() - 1 * 86400000).toISOString(),
-          },
-        ];
+        const defaultPartners = [];
+        const buildDefaultCommissions = (cycleMonth) => [];
 
         let partnerList = [];
         let commissionList = [];
@@ -5285,43 +5203,44 @@ export async function invokeFunction(functionName, payload = {}) {
           if (typeof window !== 'undefined') {
             const raw = localStorage.getItem('ocorte_partner_leads');
             let storedList = raw ? JSON.parse(raw) : [];
-            // Purge seeds pendentes antigos do localStorage
+            // Purge seeds e parceiros de teste antigos do localStorage
             storedList = (Array.isArray(storedList) ? storedList : []).filter(
-              (p) => p.id !== 'partner-seed-pending-01' && p.id !== 'partner-seed-pending-02'
+              (p) =>
+                p.id !== 'partner-seed-01' &&
+                p.id !== 'partner-seed-02' &&
+                !String(p.id || '').startsWith('partner-seed-pending-') &&
+                !String(p.id || '').startsWith('partner-seed-') &&
+                p.email !== 'rafael.parceiro@ocorte.app' &&
+                p.email !== 'camila.consultoria@ocorte.app' &&
+                p.email !== 'rafael.mendes@ocorte.app' &&
+                p.email !== 'camila.rocha@ocorte.app'
             );
             partnerList = storedList;
-            if (partnerList.length === 0) {
-              partnerList = [...defaultPartners];
-              localStorage.setItem('ocorte_partner_leads', JSON.stringify(partnerList));
-            } else {
-              let changed = true;
-              for (const dp of defaultPartners) {
-                const exists = partnerList.some(
-                  (p) => p.id === dp.id || (p.email && dp.email && p.email.toLowerCase() === dp.email.toLowerCase())
-                );
-                if (!exists) {
-                  partnerList.unshift(dp);
-                  changed = true;
-                }
-              }
-              if (changed) {
-                localStorage.setItem('ocorte_partner_leads', JSON.stringify(partnerList));
-              }
-            }
+            localStorage.setItem('ocorte_partner_leads', JSON.stringify(partnerList));
+
             const rawComms = localStorage.getItem('ocorte_partner_commissions');
-            commissionList = rawComms ? JSON.parse(rawComms) : [];
-            if (!Array.isArray(commissionList) || commissionList.length === 0) {
-              commissionList = buildDefaultCommissions(currentCycleMonth);
-              localStorage.setItem('ocorte_partner_commissions', JSON.stringify(commissionList));
+            let storedComms = rawComms ? JSON.parse(rawComms) : [];
+            commissionList = (Array.isArray(storedComms) ? storedComms : []).filter(
+              (c) =>
+                c.partner_id !== 'partner-seed-01' &&
+                c.partner_id !== 'partner-seed-02' &&
+                !String(c.id || '').startsWith('comm-seed-')
+            );
+            localStorage.setItem('ocorte_partner_commissions', JSON.stringify(commissionList));
+
+            const rawRefs = localStorage.getItem('ocorte_partner_referrals');
+            if (rawRefs) {
+              let storedRefs = JSON.parse(rawRefs);
+              let cleanedRefs = (Array.isArray(storedRefs) ? storedRefs : []).filter(
+                (r) =>
+                  r.partner_id !== 'partner-seed-01' &&
+                  r.partner_id !== 'partner-seed-02' &&
+                  !String(r.id || '').startsWith('ref_seed_')
+              );
+              localStorage.setItem('ocorte_partner_referrals', JSON.stringify(cleanedRefs));
             }
-          } else {
-            partnerList = [...defaultPartners];
-            commissionList = buildDefaultCommissions(currentCycleMonth);
           }
-        } catch (_) {
-          partnerList = [...defaultPartners];
-          commissionList = buildDefaultCommissions(currentCycleMonth);
-        }
+        } catch (_) {}
 
         if (action === 'kpis') {
           const pendingPayouts = commissionList
@@ -5373,8 +5292,8 @@ export async function invokeFunction(functionName, payload = {}) {
         if (action === 'payouts_by_month') {
           const groupsMap = new Map();
           for (const c of commissionList) {
-            const pid = c.partner_id || 'partner-seed-01';
-            const partnerObj = partnerList.find((p) => p.id === pid) || defaultPartners[0];
+            const pid = c.partner_id || (partnerList[0] ? partnerList[0].id : 'unknown');
+            const partnerObj = partnerList.find((p) => p.id === pid) || partnerList[0] || { name: 'Parceiro', email: '', pix_key: 'pix@ocorte.app' };
             if (!groupsMap.has(pid)) {
               groupsMap.set(pid, {
                 partner_id: pid,
@@ -5446,7 +5365,15 @@ export async function invokeFunction(functionName, payload = {}) {
           try {
             if (typeof window !== 'undefined') {
               const raw = localStorage.getItem('ocorte_partner_referrals');
-              if (raw) storedRefs = JSON.parse(raw);
+              if (raw) {
+                storedRefs = JSON.parse(raw).filter(
+                  (r) =>
+                    r.partner_id !== 'partner-seed-01' &&
+                    r.partner_id !== 'partner-seed-02' &&
+                    !String(r.id || '').startsWith('ref_seed_')
+                );
+                localStorage.setItem('ocorte_partner_referrals', JSON.stringify(storedRefs));
+              }
             }
           } catch (_) {}
 
@@ -5456,11 +5383,12 @@ export async function invokeFunction(functionName, payload = {}) {
             refs = commissionList.map((c, idx) => {
               const compName = c.company_name || 'Barbearia Indicada';
               const safeIso = c.created_date || c.created_at || new Date(Date.now() - (idx + 1) * 86400000).toISOString();
+              const partnerObj = partnerList.find((p) => p.id === c.partner_id) || partnerList[0] || {};
               return {
                 id: `ref_${c.id || idx}`,
-                partner_id: c.partner_id || 'partner-seed-01',
-                partner_name: c.partner_name || 'Rafael Mendes (Parceiro Ouro)',
-                referral_code: c.referral_code || 'RAFAEL30',
+                partner_id: c.partner_id || partnerObj.id || 'unknown',
+                partner_name: c.partner_name || partnerObj.name || 'Parceiro',
+                referral_code: c.referral_code || partnerObj.referral_code || 'COD30',
                 company_id: c.company_id || `comp_${idx}`,
                 company_name: compName,
                 referred_company_name: compName,
@@ -5475,46 +5403,6 @@ export async function invokeFunction(functionName, payload = {}) {
                 fraud_reasons: [],
               };
             });
-
-            // Adiciona indicações complementares com status 'converted' e 'pending'
-            refs.push(
-              {
-                id: 'ref_seed_trial_01',
-                partner_id: 'partner-seed-01',
-                partner_name: 'Rafael Mendes (Parceiro Ouro)',
-                referral_code: 'RAFAEL30',
-                company_id: 'comp_trial_01',
-                company_name: 'Navalha de Ouro Barber Club',
-                referred_company_name: 'Navalha de Ouro Barber Club',
-                referred_email: 'contato@navalhadaouro.com.br',
-                plan_name: 'Master',
-                invoice_amount: 119.0,
-                commission: 35.7,
-                attribution_type: 'cupom',
-                status: 'converted',
-                created_at: new Date(Date.now() - 2 * 86400000).toISOString(),
-                created_date: new Date(Date.now() - 2 * 86400000).toISOString(),
-                fraud_reasons: [],
-              },
-              {
-                id: 'ref_seed_click_02',
-                partner_id: 'partner-seed-02',
-                partner_name: 'Camila Rocha Consultoria',
-                referral_code: 'CAMILA30',
-                company_id: null,
-                company_name: 'Barbearia Vintage Lead',
-                referred_company_name: 'Barbearia Vintage Lead',
-                referred_email: 'vintage.lead@gmail.com',
-                plan_name: 'Master',
-                invoice_amount: 119.0,
-                commission: 0,
-                attribution_type: 'link',
-                status: 'pending',
-                created_at: new Date(Date.now() - 1 * 86400000).toISOString(),
-                created_date: new Date(Date.now() - 1 * 86400000).toISOString(),
-                fraud_reasons: [],
-              }
-            );
 
             try {
               if (typeof window !== 'undefined') {
