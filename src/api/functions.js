@@ -1173,7 +1173,7 @@ export async function invokeFunction(functionName, payload = {}) {
               key: 'landing_mode',
               enabled,
               scope: 'global',
-              description: 'Quando ativada, /landing exibe a landing de lançamento (Plano Master R$ 79,00/mês nos primeiros 3 meses, depois R$ 119,00/mês, 7 dias grátis).',
+              description: 'Quando ativada, /landing exibe a landing de lançamento (Plano Master R$ 79,90/mês nos primeiros 3 meses, depois R$ 119,00/mês, 7 dias grátis).',
             });
           }
         } catch (_) {}
@@ -4421,9 +4421,9 @@ export async function invokeFunction(functionName, payload = {}) {
         ) || {
           id: planKey,
           name: planKey === 'master' ? 'Master' : planKey.toUpperCase(),
-          price_monthly: payload.promo ? 79.00 : 119.00,
+          price_monthly: payload.promo ? 79.90 : 119.00,
         };
-        const planPrice = Number(payload.promo ? 79.00 : (targetPlan.price_monthly || targetPlan.price || 119.00));
+        const planPrice = Number(payload.promo ? 79.90 : (targetPlan.price_monthly || targetPlan.price || 119.00));
 
         // 4. Integração real com API Asaas executada exclusivamente via rota de API server-side (/api/asaas/subscription)
         let asaasCustomerId = null;

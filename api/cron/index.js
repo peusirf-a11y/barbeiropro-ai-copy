@@ -6,7 +6,7 @@ import { getSupabaseAdmin } from '../../src/server/evolutionWhatsAppHandler.js';
 import { handleSyncAsaasSubscription } from '../../src/server/subscribeHandler.js';
 
 const MASTER_LAUNCH_PROMO_CODE = 'lancamento';
-const MASTER_LAUNCH_PROMO_PRICE = 79.0;
+const MASTER_LAUNCH_PROMO_PRICE = 79.90;
 const MASTER_LAUNCH_PROMO_MONTHS = 3;
 
 function constantTimeEquals(a, b) {

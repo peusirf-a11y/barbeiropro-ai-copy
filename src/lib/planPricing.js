@@ -15,7 +15,7 @@ export const PLAN_PRICING_CONFIG = {
     key: 'master',
     name: 'Master',
     basePrice: 119.00,
-    promoPrice: 79.00,
+    promoPrice: 79.90,
     allowsMultiUnit: false,
     additionalBranchPrice: 0,
     description: 'Para barbearias em crescimento com equipe e CRM inteligente.',

@@ -262,8 +262,8 @@ function buildDefaultGovernanceFixtures(tableName) {
       {
         id: 'flag-std-landing-mode',
         key: 'landing_mode',
-        name: 'Landing de Lançamento (Master R$ 79,00/mês)',
-        description: 'Quando ativada, /landing exibe a landing de lançamento e ativa a promoção Master R$ 79,00/mês nos primeiros 3 meses (depois R$ 119,00/mês) com 7 dias grátis.',
+        name: 'Landing de Lançamento (Master R$ 79,90/mês)',
+        description: 'Quando ativada, /landing exibe a landing de lançamento e ativa a promoção Master R$ 79,90/mês nos primeiros 3 meses (depois R$ 119,00/mês) com 7 dias grátis.',
         category: 'comercial',
         experimental: false,
         enabled: true,

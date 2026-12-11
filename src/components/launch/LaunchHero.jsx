@@ -25,7 +25,7 @@ export default function LaunchHero() {
           className="text-center max-w-4xl mx-auto"
         >
           <div className="flex justify-center mb-6">
-            <SectionBadge icon={Rocket}>OFERTA DE LANÇAMENTO ATIVA · Plano Master R$ 79,00/mês</SectionBadge>
+            <SectionBadge icon={Rocket}>OFERTA DE LANÇAMENTO ATIVA · Plano Master R$ 79,90/mês</SectionBadge>
           </div>
 
           <h1 className="text-[40px] sm:text-6xl md:text-7xl lg:text-[80px] font-black leading-[0.97] tracking-[-0.03em] mb-6">
@@ -51,7 +51,7 @@ export default function LaunchHero() {
               OFERTA DE LANÇAMENTO ATIVA · Clique para aproveitar
             </div>
             <p className="text-xs sm:text-sm text-amber-950 dark:text-amber-100 font-medium leading-relaxed">
-              Plano <strong className="font-bold">Master</strong> com condição especial: <strong className="font-bold tabular-nums">R$ 79,00/mês nos primeiros 3 meses</strong>. Depois, <span className="tabular-nums">R$ 119,00/mês</span>. Experimente com 7 dias grátis →
+              Plano <strong className="font-bold">Master</strong> com condição especial: <strong className="font-bold tabular-nums">R$ 79,90/mês nos primeiros 3 meses</strong>. Depois, <span className="tabular-nums">R$ 119,00/mês</span>. Experimente com 7 dias grátis →
             </p>
           </Link>
 

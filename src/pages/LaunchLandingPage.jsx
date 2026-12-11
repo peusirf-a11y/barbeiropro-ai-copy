@@ -2,7 +2,7 @@
 //
 // Reutiliza o mesmo padrão visual da landing principal (PremiumBackground,
 // PremiumNav, PremiumFooter, GlowButton, SectionBadge) e apresenta a oferta
-// de lançamento do Plano Master (R$ 79,00/mês nos primeiros 3 meses, depois R$ 119,00/mês).
+// de lançamento do Plano Master (R$ 79,90/mês nos primeiros 3 meses, depois R$ 119,00/mês).
 //
 // Para alternar entre /landing default e launch, ver `landing_mode` na FeatureFlag.
 
@@ -40,7 +40,7 @@ export default function LaunchLandingPage() {
   // SEO + título
   useEffect(() => {
     const prevTitle = document.title;
-    document.title = 'O CORTE — Oferta de Lançamento · Plano Master R$ 79,00/mês';
+    document.title = 'O CORTE — Oferta de Lançamento · Plano Master R$ 79,90/mês';
     const prevDesc = document.querySelector('meta[name="description"]')?.getAttribute('content');
     let metaDesc = document.querySelector('meta[name="description"]');
     if (!metaDesc) {
@@ -50,7 +50,7 @@ export default function LaunchLandingPage() {
     }
     metaDesc.setAttribute(
       'content',
-      'OFERTA DE LANÇAMENTO ATIVA: Plano Master com condição especial: R$ 79,00/mês nos primeiros 3 meses. Depois, R$ 119,00/mês. Experimente com 7 dias grátis.'
+      'OFERTA DE LANÇAMENTO ATIVA: Plano Master com condição especial: R$ 79,90/mês nos primeiros 3 meses. Depois, R$ 119,00/mês. Experimente com 7 dias grátis.'
     );
     return () => {
       document.title = prevTitle;

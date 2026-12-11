@@ -57,7 +57,7 @@ export default function LandingModeCard() {
         title: next === 'launch' ? 'Landing de lançamento ativada!' : 'Landing principal ativada!',
         description:
           next === 'launch'
-            ? 'A rota /landing e a raiz pública agora exibem a página de oferta de lançamento (Master R$ 79,00/mês).'
+            ? 'A rota /landing e a raiz pública agora exibem a página de oferta de lançamento (Master R$ 79,90/mês).'
             : 'A rota /landing e a raiz pública agora exibem a landing principal oficial.',
       });
     } catch (e) {
@@ -91,7 +91,7 @@ export default function LandingModeCard() {
       id: 'launch',
       icon: Rocket,
       title: 'Landing de lançamento',
-      desc: 'Oferta Plano Master: R$ 79,00/mês nos primeiros 3 meses (depois R$ 119,00/mês) com 7 dias grátis.',
+      desc: 'Oferta Plano Master: R$ 79,90/mês nos primeiros 3 meses (depois R$ 119,00/mês) com 7 dias grátis.',
     },
   ];
 

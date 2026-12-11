@@ -37,7 +37,7 @@ const FALLBACK_SUPABASE_ANON_KEY =
   'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImlqaXR2Z3pjYnZndWFjc3ZlY2N5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTE5MjEwODcsImV4cCI6MjEwNzQ5NzA4N30.9WYMFFf6oG2KIl4TpcHDAicV6w9BocIUN6gbSlq6Q_g';
 
 const MASTER_LAUNCH_PROMO_CODE = 'lancamento';
-const MASTER_LAUNCH_PROMO_PRICE = 79.00;
+const MASTER_LAUNCH_PROMO_PRICE = 79.90;
 const MASTER_REGULAR_PRICE = 119.00;
 const MASTER_LAUNCH_PROMO_MONTHS = 3;
 
@@ -283,7 +283,7 @@ export async function handleSyncAsaasSubscription(payload = {}) {
       String(subData?.status || '').toUpperCase() === 'INACTIVE' ||
       subData?.deleted === true;
 
-    // Verificação idempotente de expiração da promoção de lançamento (R$ 79 -> R$ 119 após 3 meses)
+    // Verificação idempotente de expiração da promoção de lançamento (R$ 79,90 -> R$ 119 após 3 meses)
     let promoUpgradedNow = false;
     let promoUpgradedAtIso = billingMeta.promo_upgraded_at || null;
     const asaasCurrentValue =
@@ -1395,7 +1395,7 @@ export async function handleAsaasSubscription(payload = {}) {
       } catch (_) {}
     }
 
-    // Nunca lê regular_value como preço a cobrar; promoção de lançamento Master é autoritativa no servidor (R$ 79,00)
+    // Nunca lê regular_value como preço a cobrar; promoção de lançamento Master é autoritativa no servidor (R$ 79,90)
     let planValue = Number(plan.value || payload.value || payload.price || MASTER_REGULAR_PRICE);
     if (isLaunchPromo) {
       planValue = MASTER_LAUNCH_PROMO_PRICE;
