@@ -283,7 +283,39 @@ function getLocalTable(tableName) {
     const defaults = buildDefaultGovernanceFixtures(tableName);
     if (typeof localStorage === 'undefined') return defaults;
     const raw = localStorage.getItem(`barberpass_local_${tableName}`);
-    const parsed = raw ? JSON.parse(raw) : [];
+    let parsed = raw ? JSON.parse(raw) : [];
+
+    // Purge de localStorage obsoleto para tabelas de governança/auditoria
+    const auditTables = ['audit_logs', 'admin_audit_logs', 'security_events', 'security_rate_limits', 'privacy_audit_logs', 'impersonation_sessions'];
+    if (auditTables.includes(tableName) && Array.isArray(parsed) && parsed.length > 0) {
+      const beforeCount = parsed.length;
+      parsed = parsed.filter((item) => {
+        if (!item) return false;
+        const id = String(item.id || '');
+        const corrId = String(item.correlation_id || '');
+        const email = String(item.actor_email || item.user_email || item.email || '');
+        const targetId = String(item.target_id || item.company_id || item.impersonated_company_id || '');
+
+        if (
+          id === 'sec-ev-1' || id === 'sec-ev-2' || id === 'sec-ev-3' ||
+          id === 'rl-1' || id === 'rl-2' || id === 'audit-fix-1' ||
+          id.startsWith('sec-ev-') || id.startsWith('rl-') || id.startsWith('audit-fix-') ||
+          corrId === 'corr_sec' || corrId === 'corr-plan-2026-001' ||
+          email === 'recepcao@barbearia.local' ||
+          email === 'unknown@attacker.net' ||
+          email === 'bot_scanner@external.io' ||
+          targetId === 'c1199999'
+        ) {
+          return false;
+        }
+        return true;
+      });
+
+      if (parsed.length !== beforeCount) {
+        localStorage.setItem(`barberpass_local_${tableName}`, JSON.stringify(parsed));
+      }
+    }
+
     if (Array.isArray(parsed) && parsed.length > 0) {
       if (defaults.length > 0) {
         const seenIds = new Set(parsed.filter(Boolean).map((item) => String(item.id)));
