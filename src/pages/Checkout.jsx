@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { markPendingRegistration, trackMetaEvent } from '@/lib/metaPixel';
 import { Link } from 'react-router-dom';
 import Logo from '@/components/Logo';
 import { CheckCircle, ArrowLeft, Shield, Star, Zap, Lock, Rocket } from 'lucide-react';
@@ -188,6 +189,7 @@ export default function Checkout() {
     cpf_cnpj: '',
   });
   const [error, setError] = useState('');
+  const initiateCheckoutFiredRef = useRef(false);
   const [stage, setStage] = useState('form'); // 'form' = dados cadastrais | 'method' = cartão de crédito
 
   // Sincroniza o estado da oferta de lançamento com a fonte única de verdade (`landing_mode`)
@@ -241,6 +243,18 @@ export default function Checkout() {
     if (err) {
       setError(err);
       return;
+    }
+    // InitiateCheckout: início do fluxo, com o valor real do plano selecionado.
+    if (!initiateCheckoutFiredRef.current) {
+      initiateCheckoutFiredRef.current = true;
+      trackMetaEvent('InitiateCheckout', {
+        value: effectivePrice,
+        currency: 'BRL',
+        content_name: isLaunch ? 'Master' : plan.name,
+        content_ids: [isLaunch ? 'master' : (plan.slug || plan.key)],
+        content_type: 'product',
+        num_items: 1,
+      });
     }
     setStage('method');
   };
@@ -370,6 +384,17 @@ export default function Checkout() {
       cnpj: cleanCpfCnpj,
       ...(referredBy ? { ref: referredBy } : {}),
     }).toString();
+
+    // CompleteRegistration só após a confirmação de POST /api/subscribe:
+    // registra o evento pendente (sem dados pessoais) para disparar na
+    // página de sucesso, já com a URL limpa. O trial gratuito de 7 dias
+    // não gera Subscribe nem Purchase.
+    markPendingRegistration({
+      value: effectivePrice,
+      currency: 'BRL',
+      content_name: targetPlanName,
+      content_ids: [targetPlanSlug],
+    });
 
     // Somente com cartão validado e assinatura confirmada, redireciona para a tela final de acesso
     window.location.href = data?.url || `/checkout/sucesso?${queryParams}`;
