@@ -649,7 +649,8 @@ export function buildGrowthInsights({
     insights,
     stats: {
       realCustomersCount: realCustomers.length,
-      realServicesCount: realServices.length,
+      realServicesCount: (Array.isArray(services) ? services : []).filter((s) => s.is_active !== false && s.active !== false).length,
+      activeServicesCount: (Array.isArray(services) ? services : []).filter((s) => s.is_active !== false && s.active !== false).length,
       realAppointmentsCount: realAppointments.length,
       filteredOutCustomers: Math.max(0, (customers?.length || 0) - realCustomers.length),
       filteredOutServices: Math.max(0, (services?.length || 0) - realServices.length),

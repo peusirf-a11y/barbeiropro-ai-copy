@@ -24,7 +24,10 @@ import {
   Gift,
   ChevronRight,
   CheckCircle2,
+  AlertTriangle,
 } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
+import { base44 } from '@/api/base44Client';
 import Logo from '@/components/Logo';
 import ThemeToggle from '@/components/ThemeToggle';
 import { useAuth } from '@/lib/AuthContext';
@@ -57,6 +60,20 @@ export default function MasterLayout() {
   const { isImpersonating } = useImpersonationContext();
   const isMasterAdmin = Boolean(isAuthenticated && isSuperAdmin(user));
   const visibleNavItems = navItems.filter((item) => !item.masterOnly || isMasterAdmin);
+
+  const { data: sysCheck } = useQuery({
+    queryKey: ['master-system-check-header'],
+    queryFn: async () => {
+      const res = await base44.functions.invoke('runSystemCheck', {});
+      return res?.data;
+    },
+    staleTime: 60_000,
+    refetchInterval: 120_000,
+    enabled: isMasterAdmin,
+  });
+
+  const clusterStatus = sysCheck?.overall_status || 'healthy';
+  const isClusterDegraded = clusterStatus === 'degraded' || clusterStatus === 'critical';
 
   // Fecha o drawer mobile e garante limpeza de estilos de bloqueio no DOM a cada transição de rota
   useEffect(() => {
@@ -286,8 +303,14 @@ export default function MasterLayout() {
         <div className="flex items-center gap-3">
           {/* Status Indicator */}
           <div className="hidden xl:flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-white/[0.04] border border-slate-200 dark:border-white/10 text-xs">
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 flex-shrink-0" strokeWidth={2} />
-            <span className="text-slate-700 dark:text-white/85 font-medium">Cluster Operacional Normal</span>
+            {isClusterDegraded ? (
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 flex-shrink-0" strokeWidth={2} />
+            ) : (
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 flex-shrink-0" strokeWidth={2} />
+            )}
+            <span className="text-slate-700 dark:text-white/85 font-medium">
+              {isClusterDegraded ? 'Cluster com Instabilidade' : 'Cluster Operacional Normal'}
+            </span>
           </div>
 
           <ThemeToggle />

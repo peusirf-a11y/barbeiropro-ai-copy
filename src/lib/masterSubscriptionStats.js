@@ -32,13 +32,14 @@ export function resolveCompanyBillingClassification(company) {
     (company?.card_last_digits && String(company.card_last_digits).trim() !== '') ||
       (company?.asaas_subscription_id && String(company.asaas_subscription_id).trim() !== '')
   );
+  const isTrialActive = Boolean(
+    company?.trial_ends_at && new Date(company.trial_ends_at) >= new Date()
+  );
   const isTrialExpired = Boolean(
     company?.trial_ends_at && new Date(company.trial_ends_at) < new Date()
   );
 
   if (rawStatus === 'blocked' || billStatus === 'BLOCKED') return 'BLOCKED';
-  if (subStatus === 'manual_active') return 'MANUAL_ACTIVE';
-  if (subStatus === 'pending_payment' || billStatus === 'PENDING') return 'PENDING_PAYMENT';
   if (
     rawStatus === 'canceled' ||
     rawStatus === 'cancelled' ||
@@ -65,6 +66,14 @@ export function resolveCompanyBillingClassification(company) {
 
   if (isPaying) return 'ACTIVE';
 
+  // Trial ativo com data futura tem precedência sobre cortesia / manual_active
+  if (isTrialActive && !hasCardOrSubscription) {
+    return 'TRIAL';
+  }
+
+  if (subStatus === 'manual_active') return 'MANUAL_ACTIVE';
+  if (subStatus === 'pending_payment' || billStatus === 'PENDING') return 'PENDING_PAYMENT';
+
   if (isTrialExpired && !hasCardOrSubscription) {
     return 'OVERDUE';
   }
@@ -73,6 +82,18 @@ export function resolveCompanyBillingClassification(company) {
 }
 
 export function isCortesiaCompany(company, resolvedPlanName = '') {
+  // Se estiver em trial ativo com data futura (e sem cartão/pagamento), o status TRIAL tem precedência sobre Cortesia
+  const hasCardOrSubscription = Boolean(
+    (company?.card_last_digits && String(company.card_last_digits).trim() !== '') ||
+      (company?.asaas_subscription_id && String(company.asaas_subscription_id).trim() !== '')
+  );
+  const isTrialActive = Boolean(
+    company?.trial_ends_at && new Date(company.trial_ends_at) >= new Date()
+  );
+  if (isTrialActive && !hasCardOrSubscription) {
+    return false;
+  }
+
   const subStatus = String(
     company?.subscription_status ?? company?.business_hours?._billing?.subscription_status ?? ''
   )

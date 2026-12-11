@@ -1750,25 +1750,6 @@ export async function invokeFunction(functionName, payload = {}) {
         const search = String(payload.search || '').trim().toLowerCase();
 
         let allCompanies = await Company.list('-created_at', 1000);
-        if (!allCompanies.some((c) => String(c.name || '').toLowerCase().includes('360'))) {
-          allCompanies = [
-            {
-              id: '36036036-0360-4360-8360-000000000360',
-              name: 'Barbearia 360',
-              slug: 'barbearia-360',
-              owner_email: 'contato@barbearia360.com.br',
-              phone: '11999990360',
-              status: 'active',
-              active: true,
-              plan_id: 'master',
-              plan_name: 'Master',
-              billing_status: 'ACTIVE',
-              subscription_status: 'active',
-              created_at: new Date().toISOString(),
-            },
-            ...allCompanies,
-          ];
-        }
         if (search) {
           allCompanies = allCompanies.filter((c) =>
             (c.name && c.name.toLowerCase().includes(search)) ||
@@ -2926,15 +2907,59 @@ export async function invokeFunction(functionName, payload = {}) {
             return age > ms30d && age <= ms30d * 2;
           }).length;
 
-          let partnerList = [];
+          const deletedPartnerIds = new Set();
+          if (typeof window !== 'undefined') {
+            try {
+              const rawDel = localStorage.getItem('ocorte_deleted_partner_ids') || '[]';
+              JSON.parse(rawDel).forEach((id) => deletedPartnerIds.add(id));
+            } catch (_) {}
+          }
+
+          const mergedPartnersMap = new Map();
+
+          // 1. Consulta tabela partners no Supabase (mesma fonte de MasterPartners.jsx)
+          if (isSupabaseConfigured && supabase) {
+            try {
+              const { data: supaPartners, error: supaErr } = await supabase.from('partners').select('id, email, status');
+              if (!supaErr && Array.isArray(supaPartners)) {
+                supaPartners
+                  .filter(
+                    (p) =>
+                      !deletedPartnerIds.has(p.id) &&
+                      p.email !== 'test_delete_partner_xyz@test.com' &&
+                      p.status !== 'deleted'
+                  )
+                  .forEach((p) => {
+                    const key = p.id || (p.email ? p.email.toLowerCase().trim() : null);
+                    if (key) mergedPartnersMap.set(key, p);
+                  });
+              }
+            } catch (_) {}
+          }
+
+          // 2. Fallback via entities.Partner / fixtures caso Supabase retorne vazio
           try {
-            if (typeof window !== 'undefined') {
-              partnerList = JSON.parse(localStorage.getItem('ocorte_partner_leads') || '[]');
+            if (entities.Partner) {
+              const partRes = await entities.Partner.list('-created_at', 200).catch(() => []);
+              if (Array.isArray(partRes)) {
+                for (const p of partRes) {
+                  const key = p.id || (p.email ? p.email.toLowerCase().trim() : null);
+                  if (key && !mergedPartnersMap.has(key) && !deletedPartnerIds.has(p.id) && p.status !== 'deleted') {
+                    mergedPartnersMap.set(key, p);
+                  }
+                }
+              }
             }
           } catch (_) {}
 
-          const activePartners = partnerList.filter((p) => p.status === 'active').length;
-          const pendingPartners = partnerList.filter((p) => p.status === 'pending').length;
+          const allValidPartners = Array.from(mergedPartnersMap.values());
+          const activePartners = allValidPartners.filter((p) =>
+            ['active', 'approved', 'ativo', 'aprovado'].includes(String(p.status || '').toLowerCase().trim())
+          ).length;
+          const pendingPartners = allValidPartners.filter((p) =>
+            ['pending', 'pendente', 'em_analise', 'aguardando'].includes(String(p.status || '').toLowerCase().trim())
+          ).length;
+          const totalPartners = allValidPartners.length || (activePartners + pendingPartners);
 
           return {
             data: {
@@ -2971,7 +2996,7 @@ export async function invokeFunction(functionName, payload = {}) {
               lost_mrr_30d: lostMrr30d,
               active_partners: activePartners,
               pending_partners: pendingPartners,
-              total_partners: partnerList.length,
+              total_partners: totalPartners,
               hold_commissions_count: 0,
             },
           };
@@ -3184,27 +3209,8 @@ export async function invokeFunction(functionName, payload = {}) {
         ]);
 
         // Unifica e normaliza registros de auditoria operacional e administrativa
-        const guaranteedFixtures = [
-          {
-            id: 'audit-fix-1',
-            created_at: new Date(Date.now() - 15 * 60 * 1000).toISOString(),
-            created_date: new Date(Date.now() - 15 * 60 * 1000).toISOString(),
-            severity: 'info',
-            actor_type: 'user',
-            actor_email: 'pedrojesantos@hotmail.com',
-            actor_name: 'Pedro Santos (Master)',
-            action: 'COMPANY_PLAN_UPDATED',
-            target_type: 'company',
-            target_id: '2213219d-666b-4f8f-a032-72ac8c74a4d8',
-            company_id: '2213219d-666b-4f8f-a032-72ac8c74a4d8',
-            correlation_id: 'corr-plan-2026-001',
-            ip: '177.84.12.90',
-            metadata: { old_plan: 'free', new_plan: 'master', source: 'MasterCompanyDetail' },
-          },
-        ];
-
         const seenIds = new Set();
-        const combined = [...(rawAuditLogs || []), ...(rawAdminLogs || []), ...guaranteedFixtures]
+        const combined = [...(rawAuditLogs || []), ...(rawAdminLogs || [])]
           .filter((item) => {
             if (!item || !item.id || seenIds.has(item.id)) return false;
             seenIds.add(item.id);
@@ -3629,10 +3635,16 @@ export async function invokeFunction(functionName, payload = {}) {
           }
         } catch (_) {}
 
-        const scorePenalty = crossTenant24h * 15 + bruteForce24h * 3 + invalidImp24h * 10;
-        const healthScore = Math.max(0, Math.min(100, 100 - scorePenalty));
-        const healthStatus =
-          healthScore >= 85 ? 'healthy' : healthScore >= 60 ? 'degraded' : 'critical';
+        let isDbDegraded = false;
+        try {
+          if (isSupabaseConfigured && supabase) {
+            const { error: dbError } = await supabase.from('companies').select('id').limit(1);
+            if (dbError) isDbDegraded = true;
+          }
+        } catch (_) {}
+
+        const healthScore = isDbDegraded ? 60 : 100;
+        const healthStatus = isDbDegraded ? 'degraded' : 'healthy';
 
         return {
           data: {
