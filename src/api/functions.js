@@ -2917,7 +2917,7 @@ export async function invokeFunction(functionName, payload = {}) {
 
           const mergedPartnersMap = new Map();
 
-          // 1. Consulta tabela partners no Supabase (mesma fonte de MasterPartners.jsx)
+          // 1. Consulta Supabase partners (mesma fonte de MasterPartners.jsx)
           if (isSupabaseConfigured && supabase) {
             try {
               const { data: supaPartners, error: supaErr } = await supabase.from('partners').select('id, email, status');
@@ -2934,23 +2934,47 @@ export async function invokeFunction(functionName, payload = {}) {
                     if (key) mergedPartnersMap.set(key, p);
                   });
               }
-            } catch (_) {}
+            } catch (err) {
+              console.warn('[getMasterMetrics] Falha ao consultar Supabase partners:', err);
+            }
           }
 
-          // 2. Fallback via entities.Partner / fixtures caso Supabase retorne vazio
+          // 2. Mescla com lista local de parceiros (localStorage ocorte_partner_leads + defaultPartners ativos)
+          let localPartners = [];
           try {
-            if (entities.Partner) {
-              const partRes = await entities.Partner.list('-created_at', 200).catch(() => []);
-              if (Array.isArray(partRes)) {
-                for (const p of partRes) {
-                  const key = p.id || (p.email ? p.email.toLowerCase().trim() : null);
-                  if (key && !mergedPartnersMap.has(key) && !deletedPartnerIds.has(p.id) && p.status !== 'deleted') {
-                    mergedPartnersMap.set(key, p);
-                  }
-                }
-              }
+            if (typeof window !== 'undefined') {
+              const rawLeads = localStorage.getItem('ocorte_partner_leads');
+              localPartners = rawLeads ? JSON.parse(rawLeads) : [];
             }
           } catch (_) {}
+
+          // Se localStorage estiver vazio, inclui apenas os partners ativos padrão (Rafael e Camila)
+          const fallbackDefaultActive = [
+            { id: 'partner-seed-01', email: 'rafael.parceiro@ocorte.app', status: 'active' },
+            { id: 'partner-seed-02', email: 'camila.consultoria@ocorte.app', status: 'active' },
+          ];
+          const combinedLocal = localPartners.length > 0 ? localPartners : fallbackDefaultActive;
+
+          combinedLocal
+            .filter(
+              (p) =>
+                !deletedPartnerIds.has(p.id) &&
+                p.email !== 'test_delete_partner_xyz@test.com' &&
+                p.status !== 'deleted' &&
+                !String(p.id || '').startsWith('partner-seed-pending-')
+            )
+            .forEach((p) => {
+              const key = p.id || (p.email ? p.email.toLowerCase().trim() : null);
+              const emailClean = p.email ? p.email.toLowerCase().trim() : null;
+              const dupByEmail =
+                emailClean &&
+                Array.from(mergedPartnersMap.values()).some(
+                  (mp) => mp.email && mp.email.toLowerCase().trim() === emailClean
+                );
+              if (key && !mergedPartnersMap.has(key) && !dupByEmail) {
+                mergedPartnersMap.set(key, p);
+              }
+            });
 
           const allValidPartners = Array.from(mergedPartnersMap.values());
           const activePartners = allValidPartners.filter((p) =>
@@ -5164,38 +5188,6 @@ export async function invokeFunction(functionName, payload = {}) {
 
         const defaultPartners = [
           {
-            id: 'partner-seed-pending-01',
-            name: 'Lucas Ferreira (Indicações Barbearia)',
-            full_name: 'Lucas Ferreira (Indicações Barbearia)',
-            email: 'lucas.parceiro.pendente@ocorte.app',
-            phone: '11966554433',
-            whatsapp: '11966554433',
-            cpf_cnpj: '412.889.301-22',
-            pix_key: 'lucas.parceiro.pendente@ocorte.app',
-            referral_code: 'LUCAS30',
-            status: 'pending',
-            commission_percentage: 30,
-            commission_rate: 30,
-            created_at: new Date(Date.now() - 2 * 86400000).toISOString(),
-            created_date: new Date(Date.now() - 2 * 86400000).toISOString(),
-          },
-          {
-            id: 'partner-seed-pending-02',
-            name: 'Agência Barber Growth Brasil',
-            full_name: 'Agência Barber Growth Brasil',
-            email: 'contato@barbergrowth.com.br',
-            phone: '11955443322',
-            whatsapp: '11955443322',
-            cpf_cnpj: '39.112.408/0001-55',
-            pix_key: '39.112.408/0001-55',
-            referral_code: 'GROWTH30',
-            status: 'pending',
-            commission_percentage: 30,
-            commission_rate: 30,
-            created_at: new Date(Date.now() - 4 * 86400000).toISOString(),
-            created_date: new Date(Date.now() - 4 * 86400000).toISOString(),
-          },
-          {
             id: 'partner-seed-01',
             name: 'Rafael Mendes (Parceiro Ouro)',
             full_name: 'Rafael Mendes (Parceiro Ouro)',
@@ -5292,13 +5284,17 @@ export async function invokeFunction(functionName, payload = {}) {
         try {
           if (typeof window !== 'undefined') {
             const raw = localStorage.getItem('ocorte_partner_leads');
-            partnerList = raw ? JSON.parse(raw) : [];
-            if (!Array.isArray(partnerList) || partnerList.length === 0) {
+            let storedList = raw ? JSON.parse(raw) : [];
+            // Purge seeds pendentes antigos do localStorage
+            storedList = (Array.isArray(storedList) ? storedList : []).filter(
+              (p) => p.id !== 'partner-seed-pending-01' && p.id !== 'partner-seed-pending-02'
+            );
+            partnerList = storedList;
+            if (partnerList.length === 0) {
               partnerList = [...defaultPartners];
               localStorage.setItem('ocorte_partner_leads', JSON.stringify(partnerList));
             } else {
-              // Garante que as fixtures padrão (incluindo pendentes) existam na lista local
-              let changed = false;
+              let changed = true;
               for (const dp of defaultPartners) {
                 const exists = partnerList.some(
                   (p) => p.id === dp.id || (p.email && dp.email && p.email.toLowerCase() === dp.email.toLowerCase())
